@@ -379,6 +379,7 @@ pub fn debug_view(
     }
 }
 pub fn automation(
+    look: Res<crate::look::LookSettings>,
     weather_gpu: Res<crate::weather_render::WeatherGpu>,
     weather: Res<crate::weather::WeatherState>,
     mut options: ResMut<RunOptions>,
@@ -448,9 +449,25 @@ pub fn automation(
                 samples.iter().filter(|v| **v > 50.).count()
             );
         }
+        info!(
+            "TRANSPORT generation={} visibility_bytes={} queued={} uploads_this_frame={}",
+            streaming.probe_generation,
+            streaming.probe_data.len() * 16,
+            streaming.counts().1,
+            streaming.uploads_this_frame
+        );
         assert!(
             !options.smoke
-                || (options.gpu_verified
+                || ((!look.ethereal
+                    || (streaming.probes_ready()
+                        && weather_gpu
+                            .look_ready
+                            .load(std::sync::atomic::Ordering::Acquire)
+                        && weather_gpu
+                            .probes_ready
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            == streaming.probe_generation))
+                    && options.gpu_verified
                     && options.cloud_verified
                     && weather_gpu
                         .haze_ready

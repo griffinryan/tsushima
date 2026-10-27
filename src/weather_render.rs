@@ -17,6 +17,10 @@ use bevy::{
 };
 #[derive(Resource, Clone, ExtractResource)]
 pub struct WeatherGpu {
+    pub streamed: bool,
+    pub generation: u32,
+    pub probes_ready: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    pub look_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub haze_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub visibility: Handle<ShaderBuffer>,
     pub irradiance: Handle<ShaderBuffer>,
@@ -79,6 +83,7 @@ pub fn setup(
     assets: Res<AssetServer>,
     camera: Single<Entity, With<Explorer>>,
     state: Res<WeatherState>,
+    look: Res<crate::look::LookSettings>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<CloudMaterial>>,
 ) {
@@ -130,12 +135,27 @@ pub fn setup(
         },
     );
     let gpu = WeatherGpu {
+        streamed: look.ethereal,
+        generation: 0,
         haze_ready: Default::default(),
-        irradiance: buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 31 * 31 * 3 * 9])),
-        visibility: buffers.add(ShaderBuffer::from(crate::sky_visibility::bake())),
+        look_ready: Default::default(),
+        probes_ready: Default::default(),
+        irradiance: buffers.add(ShaderBuffer::from(vec![
+            Vec4::ZERO;
+            if look.ethereal {
+                crate::sky_visibility::SLOTS * crate::sky_visibility::PROBES * 9
+            } else {
+                31 * 31 * 3 * 9
+            }
+        ])),
+        visibility: buffers.add(ShaderBuffer::from(if look.ethereal {
+            crate::sky_visibility::empty_tiles()
+        } else {
+            crate::sky_visibility::bake()
+        })),
         checks,
         noise: images.add(noise),
-        buffer: buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 11])),
+        buffer: buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 29])),
         clouds: texture(&mut images, 1920 / divisor, 1080 / divisor, 1, 1),
         shadows: texture(&mut images, 128, 128, 1, 1),
         specular: texture(&mut images, 32, 32, 6, 6),
@@ -169,14 +189,17 @@ pub fn setup(
 }
 pub fn update(
     lighting: Res<crate::lighting::Lighting>,
+    look: Res<crate::look::LookSettings>,
+    streaming: Res<crate::world::Streaming>,
     state: Res<WeatherState>,
     wind: Res<crate::wind::WindSettings>,
     clock: Res<crate::wind::WindClock>,
-    gpu: Res<WeatherGpu>,
+    mut gpu: ResMut<WeatherGpu>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut images: ResMut<Assets<Image>>,
     camera: Single<(&Transform, &Projection, &Camera), With<Explorer>>,
 ) {
+    gpu.generation = streaming.probe_generation;
     let (transform, projection, camera) = *camera;
     let size = camera
         .physical_viewport_size()
@@ -218,6 +241,55 @@ pub fn update(
             Vec4::new(f.fog, lighting.debug as f32, 0., 0.),
             lighting.direction.extend(lighting.sky_scale),
             lighting.color.extend(lighting.ev100),
+            Vec4::new(
+                if look.ethereal { 1. } else { 0. },
+                look.contrast,
+                look.detail,
+                look.night,
+            ),
+            Vec4::new(look.haze_height, look.haze_g, look.haze_scale, look.bounce),
+            look.white_matrix().x_axis.extend(0.),
+            look.white_matrix().y_axis.extend(0.),
+            look.white_matrix().z_axis.extend(0.),
+            Vec4::new(
+                streaming.probe_clock,
+                streaming.probe_generation as f32,
+                0.,
+                0.,
+            ),
+            crate::look::LookSettings::working_matrix()
+                .x_axis
+                .extend(0.),
+            crate::look::LookSettings::working_matrix()
+                .y_axis
+                .extend(0.),
+            crate::look::LookSettings::working_matrix()
+                .z_axis
+                .extend(0.),
+            crate::look::LookSettings::working_matrix()
+                .inverse()
+                .x_axis
+                .extend(0.),
+            crate::look::LookSettings::working_matrix()
+                .inverse()
+                .y_axis
+                .extend(0.),
+            crate::look::LookSettings::working_matrix()
+                .inverse()
+                .z_axis
+                .extend(0.),
+            crate::look::LookSettings::cone_matrix().x_axis.extend(0.),
+            crate::look::LookSettings::cone_matrix().y_axis.extend(0.),
+            crate::look::LookSettings::cone_matrix().z_axis.extend(0.),
+            crate::look::LookSettings::rod_opponent_matrix()
+                .x_axis
+                .extend(0.),
+            crate::look::LookSettings::rod_opponent_matrix()
+                .y_axis
+                .extend(0.),
+            crate::look::LookSettings::rod_opponent_matrix()
+                .z_axis
+                .extend(0.),
         ]);
     }
 }

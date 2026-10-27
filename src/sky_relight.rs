@@ -44,6 +44,8 @@ fn init(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCac
                 storage_buffer::<Vec<Vec4>>(false),
                 texture_cube(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
+                storage_buffer_read_only::<Vec<Vec4>>(false),
+                texture_2d(TextureSampleType::Float { filterable: true }),
             ),
         ),
     );
@@ -68,10 +70,12 @@ fn prepare(
     let Some(gpu) = gpu else {
         return;
     };
-    let (Some(visibility), Some(irradiance), Some(sky)) = (
+    let (Some(visibility), Some(irradiance), Some(sky), Some(weather), Some(shadows)) = (
         buffers.get(&gpu.visibility),
         buffers.get(&gpu.irradiance),
         images.get(&gpu.specular),
+        buffers.get(&gpu.buffer),
+        images.get(&gpu.shadows),
     ) else {
         return;
     };
@@ -83,10 +87,13 @@ fn prepare(
             irradiance.buffer.as_entire_binding(),
             &sky.texture_view,
             &sky.sampler,
+            weather.buffer.as_entire_binding(),
+            &shadows.texture_view,
         )),
     )));
 }
 fn compute(
+    gpu: Res<WeatherGpu>,
     mut ctx: RenderContext,
     pipeline: Res<Pipeline>,
     cache: Res<PipelineCache>,
@@ -100,5 +107,12 @@ fn compute(
         .begin_compute_pass(&ComputePassDescriptor::default());
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &binding.0, &[]);
-    pass.dispatch_workgroups((31u32 * 31 * 3).div_ceil(64), 1, 1);
+    let count = if gpu.streamed {
+        (crate::sky_visibility::SLOTS * crate::sky_visibility::PROBES) as u32
+    } else {
+        31 * 31 * 3
+    };
+    pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+    gpu.probes_ready
+        .store(gpu.generation, std::sync::atomic::Ordering::Release);
 }

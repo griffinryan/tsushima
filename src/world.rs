@@ -26,7 +26,7 @@ enum Key {
     Grass(i32, i32),
 }
 enum Built {
-    Terrain(Mesh),
+    Terrain(Box<Mesh>, Option<Vec<Vec4>>),
     Grass(Vec<Vec4>),
 }
 struct Resident {
@@ -40,8 +40,20 @@ pub struct Streaming {
     pub completed: u64,
     pub peak_resident: usize,
     pub quality: usize,
+    pub probe_data: Vec<Vec4>,
+    probe_slots: HashMap<Key, usize>,
+    pub probe_clock: f32,
+    pub probe_generation: u32,
+    pub uploads_this_frame: usize,
 }
 impl Streaming {
+    pub fn probes_ready(&self) -> bool {
+        self.pending.is_empty()
+            && self
+                .probe_slots
+                .values()
+                .all(|slot| self.probe_clock - self.probe_data[1 + slot].w >= 0.5)
+    }
     pub fn counts(&self) -> (usize, usize) {
         (self.loaded.len(), self.pending.len())
     }
@@ -178,6 +190,9 @@ pub fn setup(
 pub fn stream(
     mut commands: Commands,
     camera: Single<&Transform, With<Explorer>>,
+    look: Res<crate::look::LookSettings>,
+    time: Res<Time>,
+    visual: Option<Res<crate::capture::VisualTest>>,
     mut state: ResMut<Streaming>,
     assets: Res<FoliageAssets>,
     terrain_mat: Res<TerrainMaterial>,
@@ -188,6 +203,15 @@ pub fn stream(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let pos = Vec2::new(camera.translation.x, camera.translation.z);
+    state.uploads_this_frame = 0;
+    let dt = visual.as_ref().map_or(time.delta_secs().min(0.1), |v| {
+        if v.started { v.dt } else { 1. / 60. }
+    });
+    state.probe_clock += dt;
+    if look.ethereal && state.probe_data.is_empty() {
+        state.probe_data = crate::sky_visibility::empty_tiles();
+    }
+    let mut probes_dirty = false;
     let mut desired = HashSet::new();
     for (size, radius, is_grass) in [
         (TILE, 240.0, false),
@@ -230,6 +254,21 @@ pub fn stream(
             false
         }
     });
+    let obsolete: Vec<_> = state
+        .probe_slots
+        .keys()
+        .filter(|k| !desired.contains(k))
+        .copied()
+        .collect();
+    for key in obsolete {
+        let slot = state.probe_slots.remove(&key).unwrap();
+        state.probe_data[1 + slot] = Vec4::ZERO;
+        let Key::Terrain(x, z) = key else {
+            unreachable!()
+        };
+        state.probe_data[129 + ((z + 16) * 32 + x + 16) as usize] = Vec4::ZERO;
+        probes_dirty = true;
+    }
     let mut missing: Vec<_> = desired
         .iter()
         .filter(|k| !state.loaded.contains_key(k) && !state.pending.contains_key(k))
@@ -244,6 +283,7 @@ pub fn stream(
         .into_iter()
         .take(8usize.saturating_sub(state.pending.len()))
     {
+        let bake_probes = look.ethereal;
         state.pending.insert(
             k,
             AsyncComputeTaskPool::get().spawn(async move {
@@ -253,7 +293,10 @@ pub fn stream(
                             .max(Vec2::splat(-WORLD_HALF));
                         let end = Vec2::new((x + 1) as f32 * TILE, (z + 1) as f32 * TILE)
                             .min(Vec2::splat(WORLD_HALF));
-                        Built::Terrain(terrain::terrain_mesh(origin, end - origin, 32, 0.0))
+                        Built::Terrain(
+                            Box::new(terrain::terrain_mesh(origin, end - origin, 32, 0.0)),
+                            bake_probes.then(|| crate::sky_visibility::bake_tile(IVec2::new(x, z))),
+                        )
                     }
                     Key::Grass(x, z) => Built::Grass(foliage::grass_data(x, z)),
                 }
@@ -272,11 +315,32 @@ pub fn stream(
     for (k, built) in ready {
         state.pending.remove(&k);
         state.completed += 1;
+        state.uploads_this_frame += 1;
+        let built = match built {
+            Built::Terrain(mesh, Some(data)) => {
+                let slot = (0..crate::sky_visibility::SLOTS)
+                    .find(|slot| !state.probe_slots.values().any(|s| s == slot))
+                    .expect("probe slot budget exceeded");
+                let Key::Terrain(x, z) = k else {
+                    unreachable!()
+                };
+                let start =
+                    crate::sky_visibility::HEADER + slot * crate::sky_visibility::TILE_WORDS;
+                state.probe_data[start..start + data.len()].copy_from_slice(&data);
+                state.probe_data[1 + slot] = Vec4::new(x as f32, z as f32, 1., state.probe_clock);
+                state.probe_data[129 + ((z + 16) * 32 + x + 16) as usize] =
+                    Vec4::new((slot + 1) as f32, 0., 0., 0.);
+                state.probe_slots.insert(k, slot);
+                probes_dirty = true;
+                Built::Terrain(mesh, None)
+            }
+            other => other,
+        };
         let entity = match built {
-            Built::Terrain(mesh) => commands
+            Built::Terrain(mesh, _) => commands
                 .spawn((
                     Name::new("Terrain detail"),
-                    Mesh3d(meshes.add(mesh)),
+                    Mesh3d(meshes.add(*mesh)),
                     MeshMaterial3d(terrain_mat.0.clone()),
                 ))
                 .id(),
@@ -309,6 +373,13 @@ pub fn stream(
         state.loaded.insert(k, Resident { entity, lod: 0 });
     }
     state.peak_resident = state.peak_resident.max(state.loaded.len());
+    if probes_dirty {
+        state.probe_generation += 1;
+        state.probe_data[0].x = state.probe_generation as f32;
+        if let Some(mut buffer) = buffers.get_mut(&weather.visibility) {
+            buffer.set_data(state.probe_data.clone());
+        }
+    }
     // Conservative patch radius prevents dropping blades that have not finished their shader fade.
     for (k, resident) in &mut state.loaded {
         if matches!(k, Key::Grass(..)) {

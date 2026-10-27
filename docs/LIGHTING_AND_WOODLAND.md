@@ -83,3 +83,14 @@ Interactive feedback identified stuttering grass shadows and weaker two-sided fo
 The initial change also extended grass casting from 48 to 160 m and enabled geometric shadow reception on transmitted leaf/grass light. Both changes were withdrawn: grass casters now fade over 36–52 m, and thin foliage retains its prior transmission behavior while still receiving front-lobe and cloud shadows. The Gaussian shadow filter is explicit. These changes supersede the original plan's blanket transmitted-shadow reception and prepass width policy.
 
 For motion review, add `--camera-travel` to the capture command. It moves at 4 m/s with a shallow horizontal arc and follows terrain height. `--time-cycle` independently exercises the live celestial clock. `--live-lighting-noise` disables the capture-only noise freeze to exercise interactive contact-shadow sampling as well.
+
+
+## Ethereal lighting follow-up
+
+The default look now uses world-streamed diffuse transfer and custom HDR contrast,
+white adaptation, and night response. `--look baseline` preserves this document's
+original woodland-only lighting for comparisons. See the [current implementation
+notes](REAL_TIME_SAMURAI_CINEMA.md#ethereal-look-and-streamed-transfer).
+Woodland `--camera-travel` follows the procedural path around the rock receivers;
+other bookmarks retain the shallow arc. Accelerated celestial playback scales
+exposure adaptation with clock speed to avoid sunrise overexposure during reviews.

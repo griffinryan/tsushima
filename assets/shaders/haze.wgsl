@@ -14,14 +14,14 @@
 }
 fn slice_distance(k:f32)->f32 {return 0.5*pow(2400.,k/64.);}
 fn ray_at(uv:vec2<f32>)->vec3<f32> {return normalize(position_ndc_to_world(vec3(uv.x*2.-1.,1.-uv.y*2.,0.5))-view.world_position);}
-fn phase(mu:f32)->f32 {let g=0.55;let d=max(0.01,1.+g*g-2.*g*mu);return (1.-g*g)/(12.566371*d*sqrt(d));}
+fn phase(mu:f32)->f32 {let g=weather[12].y;let d=max(0.01,1.+g*g-2.*g*mu);return (1.-g*g)/(12.566371*d*sqrt(d));}
 @fragment fn scatter(@builtin(position) frag:vec4<f32>)->@location(0) vec4<f32> {
  let cell=vec2<u32>(frag.xy);let k=cell.y/64u;let uv=vec2((f32(cell.x)+0.5)/128.,(f32(cell.y%64u)+0.5)/64.);
  let distance=(slice_distance(f32(k))+slice_distance(f32(k+1u)))*0.5;
  let ray=ray_at(uv);let p=view.world_position+ray*distance;
  let height=max(0.,p.y-terrain_height(p.xz));
  let variation=0.9+0.1*wind_noise((p.xz-weather[6].xy*0.1)*0.018);
- let density=weather[8].x*exp(-height/32.)*variation;
+ let density=weather[8].x*weather[12].z*exp(-height/weather[12].x)*variation;
  var illumination=vec3(0.);
  for(var i=0u;i<lights.n_directional_lights;i+=1u){
   let light=lights.directional_lights[i];

@@ -31,6 +31,9 @@ def main():
     p.add_argument("--time-cycle", action="store_true")
     p.add_argument("--camera-travel", action="store_true")
     p.add_argument("--live-lighting-noise", action="store_true")
+    p.add_argument("--review-matrix", action="store_true", help="80 stills: four views × four times × five weather states")
+    p.add_argument("--look", choices=["baseline", "ethereal"], default="ethereal")
+    p.add_argument("--exposure-ev100", type=float)
     a = p.parse_args()
     if not 0 < a.duration <= 120 or a.capture_fps not in (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60):
         p.error("duration must be (0,120]; fps must divide 60")
@@ -51,10 +54,15 @@ def main():
     }
     (output / "source.diff").write_text(run(["git", "diff"], capture_output=True, text=True).stdout)
     (output / "metadata.json").write_text(json.dumps(metadata, indent=2))
-    for view in (["meadow", "grove", "vista", "woodland"] if a.view == "all" else [a.view]):
+    for view in (["matrix"] if a.review_matrix else (["meadow", "grove", "vista", "woodland"] if a.view == "all" else [a.view])):
         frames = output / view
         frames.mkdir()
         weather_args = ["--weather", a.weather, "--cloud-quality", a.cloud_quality, "--time-of-day", str(a.time_of_day), "--day-length", str(a.day_length)]
+        weather_args += ["--look", a.look]
+        if a.review_matrix:
+            weather_args += ["--review-matrix"]
+        if a.exposure_ev100 is not None:
+            weather_args += ["--exposure-ev100", str(a.exposure_ev100)]
         if a.live_lighting_noise:
             weather_args += ["--live-lighting-noise"]
         if a.camera_travel:
@@ -68,18 +76,21 @@ def main():
         if a.weather_cycle:
             weather_args += ["--weather-cycle"]
         with (output / f"{view}.log").open("w") as log:
-            run([ROOT / "target/release/tsushima", "--visual-test", "--view", view,
+            run([ROOT / "target/release/tsushima", "--visual-test", "--view", "meadow" if a.review_matrix else view,
                  *weather_args, "--output", frames,
                  "--duration", a.duration, "--capture-fps", a.capture_fps],
-                stdout=log, stderr=subprocess.STDOUT, timeout=max(240, a.duration * a.capture_fps * 3))
+                stdout=log, stderr=subprocess.STDOUT, timeout=1800 if a.review_matrix else max(240, a.duration * a.capture_fps * 3))
         log_text = (output / f"{view}.log").read_text()
         if "VISUAL complete:" not in log_text or " ERROR " in log_text:
             raise RuntimeError(f"renderer validation failed: inspect {view}.log")
-        count = max(1, int(a.duration * a.capture_fps + .5))
+        count = 80 if a.review_matrix else max(1, int(a.duration * a.capture_fps + .5))
         if any(not (frames / f"{i:06}.png").is_file() for i in range(count)):
             raise RuntimeError(f"incomplete capture: inspect {output / (view + '.log')}")
         run(["ffmpeg", "-v", "error", "-framerate", a.capture_fps, "-i", frames / "%06d.png",
              "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", output / f"{view}.mp4"])
+        if a.review_matrix:
+            run(["ffmpeg", "-v", "error", "-i", frames / "%06d.png", "-vf",
+                 "scale=384:216,tile=5x4", "-frames:v", "4", output / "view-%02d.png"])
         stride = max(1, count // 6)
         run(["ffmpeg", "-v", "error", "-i", frames / "%06d.png", "-vf",
              f"select=not(mod(n\\,{stride})),scale=640:-1,tile=3x2", "-frames:v", "1",

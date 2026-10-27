@@ -115,8 +115,7 @@ the whole patch rather than retaining only a spatial cluster.
 ## Weather
 
 The default cycle is clear → cloudy → foggy → rain → thunderstorm → clear.
-Each state holds for two minutes, with a five-second smooth transition. Afternoon
-sun angle and exposure stay fixed. `N` advances immediately from the current
+Each state holds for two minutes, with a five-second smooth transition. Time of day follows the shared celestial clock; exposure follows illumination. `N` advances immediately from the current
 blended appearance; `P` stops automatic progression after any active blend.
 Wet surfaces dry over 30 seconds after rain stops. Space pauses the environmental
 clock, including rain and lightning.
@@ -143,9 +142,8 @@ Clouds use a half-resolution volumetric pass by default; `--cloud-quality quarte
 reduces each image dimension to one quarter. Both use the same density field for
 cloud silhouettes, projected sunlight transmittance, and dynamic environment
 maps. Wet terrain, bark, leaves, and tree impostors share the PBR weather response.
-The atmosphere remains Bevy's sky; environment lighting uses a cheaper analytic
-sky approximation and sampled cloud radiance. Fog volumes add low mist to distance
-haze. Rain is a bounded analytic GPU pool with terrain impacts and splash rings.
+The atmosphere remains Bevy's sky; environment lighting samples its completed sky
+LUT and cloud radiance. Shadowed froxel haze supplies terrain-relative mist. Rain is a bounded analytic GPU pool with terrain impacts and splash rings.
 Snow, audio, puddles, and regional weather fronts are not simulated.
 
 ### Watching transitions versus capturing them
@@ -169,3 +167,36 @@ including the number of frames above 50 ms. They do not save screenshots.
 ## Sky-driven woodland lighting
 
 See [lighting, woodland controls, reference analysis, and the vegetation roadmap](docs/LIGHTING_AND_WOODLAND.md) and the expanded Patry slide dissection.
+
+## Ethereal look and streamed diffuse bounce
+
+`--look ethereal` is the default lighting and color pipeline; `--look baseline`
+retains the previous woodland lighting and ACES display transform for comparison.
+`--exposure-ev100 EV` fixes exposure in either mode. Normal runs retain adaptive
+exposure and the full day/night cycle.
+
+```sh
+cargo run --release -- --look ethereal --view woodland --time-of-day 16 --time-hold
+python3 scripts/capture.py --look ethereal --view woodland --time-of-day 16 --duration 2 --capture-fps 10
+```
+
+The ethereal pipeline combines streamed static diffuse transfer, sky and sun/moon
+relighting, soft local contrast, destination-white adaptation, a custom highlight
+working space, and a luminance-dependent rod/cone response at night. Weather and
+time continuously evaluate the look. Capture folders record evaluated settings in
+`look.txt`, and wait for probe residency, fade completion, and render readiness.
+
+See [research and implementation details](docs/REAL_TIME_SAMURAI_CINEMA.md#ethereal-look-and-streamed-transfer)
+and [validation](docs/VALIDATION.md) for approximations and measured results.
+
+For the complete still-image review matrix:
+
+```sh
+python3 scripts/capture.py --review-matrix --look baseline --output captures/review-baseline
+python3 scripts/capture.py --review-matrix --look ethereal --output captures/review-ethereal
+```
+
+Each matrix contains 80 numbered PNGs and per-case settings. `view-01.png` through
+`view-04.png` are meadow, grove, vista, and woodland contact sheets. Rows are dawn
+(06:30), noon, sunset (17:00), and midnight; columns are clear, cloudy, foggy, rain,
+and thunderstorm. The matrix MP4 is a slideshow, not a motion/performance test.

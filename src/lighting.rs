@@ -61,7 +61,11 @@ impl Lighting {
                 crate::weather::Weather::parse(args.get(i + 1).expect("missing weather"))
             });
         s.evaluate(preset.frame().sun);
-        s.ev100 = s.target_exposure();
+        let mut look = crate::look::LookSettings::parse(args);
+        look.evaluate(s.hour, preset.frame().storm);
+        s.ev100 = look
+            .fixed_ev
+            .unwrap_or(s.target_exposure() - look.compensation);
         s
     }
     pub fn evaluate(&mut self, weather_sun: f32) {
@@ -95,6 +99,16 @@ impl Lighting {
 }
 pub fn update(
     mut lighting: ResMut<Lighting>,
+    mut look: ResMut<crate::look::LookSettings>,
+    gpu: Res<crate::weather_render::WeatherGpu>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    mut looks: Query<
+        (
+            &mut bevy::core_pipeline::tonemapping::Tonemapping,
+            &mut bevy::post_process::bloom::Bloom,
+        ),
+        With<Explorer>,
+    >,
     time: Res<Time>,
     clock: Res<WindClock>,
     weather: Res<WeatherState>,
@@ -129,9 +143,36 @@ pub fn update(
             (lighting.hour + dt * 24. / lighting.day_length * lighting.speed).rem_euclid(24.);
     }
     lighting.evaluate(weather.frame.sun);
-    lighting.ev100 += (lighting.target_exposure() - lighting.ev100) * (1. - (-dt * 1.5).exp());
+    look.evaluate(lighting.hour, weather.frame.storm);
+    // Preserve adaptation relative to the celestial clock during accelerated reviews.
+    let adaptation_rate = if look.ethereal && !lighting.held {
+        (1440. / lighting.day_length * lighting.speed).max(1.)
+    } else {
+        1.
+    };
+    lighting.ev100 = look.fixed_ev.unwrap_or_else(|| {
+        lighting.ev100
+            + (lighting.target_exposure() - look.compensation - lighting.ev100)
+                * (1. - (-dt * 1.5 * adaptation_rate).exp())
+    });
+    for (mut mapping, mut bloom) in &mut looks {
+        *mapping = if look.ethereal && gpu.look_ready.load(std::sync::atomic::Ordering::Acquire) {
+            bevy::core_pipeline::tonemapping::Tonemapping::None
+        } else {
+            bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted
+        };
+        bloom.intensity = look.bloom;
+    }
+    // Keep flashes in the scene's illumination range, including moonlit storms.
+    // This is scene-referred: changing camera exposure does not change lighting.
+    let flash_scale = if look.ethereal {
+        lighting.sky_scale.clamp(0.00025, 1.)
+    } else {
+        1.
+    };
+    ambient.brightness = weather.flash * 150. * flash_scale.max(1. / 150.);
     for (mut light, mut transform) in &mut lights {
-        light.illuminance = lighting.illuminance + weather.flash * 100000.;
+        light.illuminance = lighting.illuminance + weather.flash * 100000. * flash_scale;
         light.color = Color::linear_rgb(lighting.color.x, lighting.color.y, lighting.color.z);
         *transform =
             Transform::from_translation(lighting.direction).looking_at(Vec3::ZERO, Vec3::Y);
@@ -167,6 +208,28 @@ mod tests {
             s.hour = h;
             s.evaluate(65000.);
             assert!(s.illuminance < 0.01);
+        }
+    }
+}
+
+#[cfg(test)]
+mod exposure_tests {
+    use super::*;
+    #[test]
+    fn fixed_exposure_overrides_day_and_weather_calibration() {
+        for hour in ["0", "6", "12", "18"] {
+            let args = [
+                "--look",
+                "ethereal",
+                "--time-of-day",
+                hour,
+                "--weather",
+                "thunderstorm",
+                "--exposure-ev100",
+                "8.25",
+            ]
+            .map(str::to_owned);
+            assert_eq!(Lighting::parse(&args).ev100, 8.25);
         }
     }
 }

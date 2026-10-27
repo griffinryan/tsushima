@@ -6,6 +6,8 @@ mod haze;
 mod impostor;
 mod leaves;
 mod lighting;
+mod look;
+mod look_render;
 mod rain;
 mod sky_relight;
 mod sky_visibility;
@@ -23,7 +25,7 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista|woodland  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n--weather clear|cloudy|foggy|rain|thunderstorm  --weather-hold  --weather-cycle\n--weather-transition-to STATE (2s delay; 5s in benchmarks)  --cloud-quality half|quarter\n--time-of-day HOUR  --day-length SECONDS  --time-hold  --time-cycle  --camera-travel (visual tests)\n--benchmark-stationary  Hold camera still to isolate transition timing\n\nWASD move, RMB look, F fly, 1–4 bookmarks, arrows wind, N next weather, P hold weather, Space pause, F1 controls, T hold time, [ ] hour, , . time speed, F3 lighting diagnostics."
+            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista|woodland  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n--weather clear|cloudy|foggy|rain|thunderstorm  --weather-hold  --weather-cycle\n--weather-transition-to STATE (2s delay; 5s in benchmarks)  --cloud-quality half|quarter\n--review-matrix  Capture all views/times/weather (with --visual-test)\n--look baseline|ethereal  --exposure-ev100 EV\n--time-of-day HOUR  --day-length SECONDS  --time-hold  --time-cycle  --camera-travel (visual tests)\n--benchmark-stationary  Hold camera still to isolate transition timing\n\nWASD move, RMB look, F fly, 1–4 bookmarks, arrows wind, N next weather, P hold weather, Space pause, F1 controls, T hold time, [ ] hour, , . time speed, F3 lighting diagnostics."
         );
         return;
     }
@@ -75,6 +77,7 @@ fn main() {
     })
     .insert_resource(weather::WeatherState::parse(&args))
     .insert_resource(lighting::Lighting::parse(&args))
+    .insert_resource(look::LookSettings::parse(&args))
     .insert_resource(Time::<Fixed>::from_hz(60.0))
     .insert_resource(wind::WindSettings::preset(preset))
     .init_resource::<wind::WindClock>()
@@ -100,6 +103,7 @@ fn main() {
     .add_plugins((
         weather::WeatherPlugin,
         haze::HazePlugin,
+        look_render::LookPlugin,
         sky_relight::SkyRelightPlugin,
         rain::RainPlugin,
         MaterialPlugin::<weather::SurfaceMaterial>::default(),
@@ -150,6 +154,13 @@ mod scene_tests {
 
     #[test]
     fn headless_scene_streams_and_releases_tiles_after_teleport() {
+        stream_check(false);
+    }
+    #[test]
+    fn streamed_transport_survives_teleports_and_reuses_slots() {
+        stream_check(true);
+    }
+    fn stream_check(ethereal: bool) {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -169,6 +180,10 @@ mod scene_tests {
         .init_asset::<weather_render::CloudMaterial>()
         .insert_resource(weather::WeatherState::new(weather::Weather::Clear))
         .init_resource::<lighting::Lighting>()
+        .insert_resource(look::LookSettings {
+            ethereal,
+            ..default()
+        })
         .init_resource::<wind::WindSettings>()
         .init_resource::<wind::WindClock>()
         .init_resource::<world::Streaming>()
@@ -208,6 +223,20 @@ mod scene_tests {
             .query_filtered::<Entity, With<camera::Explorer>>()
             .single(app.world())
             .unwrap();
+        // Interrupt active generation before convergence to exercise cancellation.
+        if ethereal {
+            for target in [
+                Vec3::new(800., 20., 800.),
+                Vec3::new(-800., 20., -800.),
+                Vec3::ZERO,
+            ] {
+                app.world_mut()
+                    .get_mut::<Transform>(camera)
+                    .unwrap()
+                    .translation = target;
+                app.update();
+            }
+        }
         for target in [
             Vec3::ZERO,
             Vec3::new(900.0, 30.0, -900.0),
@@ -218,13 +247,34 @@ mod scene_tests {
                 .get_mut::<Transform>(camera)
                 .unwrap()
                 .translation = target;
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(45);
             loop {
                 app.update();
                 let state = app.world().resource::<world::Streaming>();
                 let (resident, pending) = state.counts();
                 assert!(resident < 600, "resident patches must remain bounded");
                 assert!(pending <= 8, "generation task budget exceeded");
+                assert!(state.uploads_this_frame <= 2);
+                if ethereal {
+                    assert_eq!(
+                        state.probe_data.len(),
+                        sky_visibility::HEADER + sky_visibility::SLOTS * sky_visibility::TILE_WORDS
+                    );
+                    let mut used = std::collections::HashSet::new();
+                    for (index, directory) in state.probe_data[129..sky_visibility::HEADER]
+                        .iter()
+                        .enumerate()
+                    {
+                        let slot = directory.x as usize;
+                        if slot > 0 {
+                            assert!(slot <= sky_visibility::SLOTS && used.insert(slot));
+                            assert_eq!(state.probe_data[slot].z, 1.);
+                            assert_eq!(state.probe_data[slot].x, (index % 32) as f32 - 16.);
+                            assert_eq!(state.probe_data[slot].y, (index / 32) as f32 - 16.);
+                        }
+                    }
+                }
+
                 let world = app.world_mut();
                 let mut query = world.query::<(&Name, &bevy::camera::primitives::Aabb)>();
                 for (name, bounds) in query.iter(world) {

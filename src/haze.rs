@@ -37,6 +37,7 @@ impl Plugin for HazePlugin {
 #[derive(Component)]
 struct HazeView {
     viewport: UVec4,
+    visibility_id: BufferId,
     scatter: CachedRenderPipelineId,
     composite: CachedRenderPipelineId,
     scatter_bind: BindGroup,
@@ -58,16 +59,19 @@ fn prepare(
     let Some(gpu) = gpu else {
         return;
     };
-    let (Some(weather), Some(visibility), Some(shadows), Some(sky)) = (
+    let (Some(weather), Some(visibility), Some(shadows), Some(sky), Some(irradiance)) = (
         buffers.get(&gpu.buffer),
         buffers.get(&gpu.visibility),
         images.get(&gpu.shadows),
         images.get(&gpu.diffuse),
+        buffers.get(&gpu.irradiance),
     ) else {
         return;
     };
     for (entity, view, depth, old) in &views {
-        if old.is_some_and(|h| h.viewport == view.viewport) {
+        if old.is_some_and(|h| {
+            h.viewport == view.viewport && h.visibility_id == visibility.buffer.id()
+        }) {
             continue;
         }
         let Some(key) = keys.get(&view.retained_view_entity) else {
@@ -96,6 +100,7 @@ fn prepare(
                     ),
                     (108, sampler(SamplerBindingType::Filtering)),
                     (109, storage_buffer_read_only::<Vec<Vec4>>(false)),
+                    (112, storage_buffer_read_only::<Vec<Vec4>>(false)),
                     (
                         110,
                         texture_cube(TextureSampleType::Float { filterable: true }),
@@ -130,6 +135,7 @@ fn prepare(
                     (107, &shadows.texture_view),
                     (108, &shadows.sampler),
                     (109, visibility.buffer.as_entire_binding()),
+                    (112, irradiance.buffer.as_entire_binding()),
                     (110, &sky.texture_view),
                 )),
             )
@@ -174,6 +180,7 @@ fn prepare(
         };
         commands.entity(entity).insert(HazeView {
             viewport: view.viewport,
+            visibility_id: visibility.buffer.id(),
             scatter: pipeline("scatter", TextureFormat::Rgba16Float, None),
             composite: pipeline(
                 "composite",

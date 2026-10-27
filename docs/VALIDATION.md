@@ -336,3 +336,55 @@ Remaining visual limits are documented rather than hidden: coarse froxels can al
 thin shafts, procedural probe proxies cannot capture leaf-scale indirect occlusion,
 and fine moving shadow edges are not guaranteed alias-free. The next content stage
 is still separate from this lighting milestone.
+
+## Ethereal look and streamed transfer (2026-10-27)
+
+The new default is `--look ethereal`; `--look baseline` retains the previous
+woodland visibility and ACES path. All validation below uses the Apple M3 Pro,
+Metal, 1920×1080, 4× MSAA, and half-resolution clouds.
+
+### Automated coverage
+
+- 30 CPU/scene tests pass, including interrupted generation, teleports, bounded
+  task/upload counts, slot-directory consistency, shared border transport, finite
+  passive transfer data, white adaptation, periodic look evaluation, and fixed EV.
+- Eight shader composition tests pass, including the new display pipeline and
+  streamed relighting, plus foliage/depth/shadow, weather, rain, and both haze paths.
+- `cargo clippy --offline --all-targets -- -D warnings` passes.
+- Capture fences require stable geometry, faded resident probes, a matching relight
+  generation, custom display pipeline readiness, and existing GPU wind/cloud checks.
+
+### Image review
+
+`captures/ethereal-review-baseline/` contains the 80 baseline cases.
+`captures/ethereal-accepted-matrix/` contains the corresponding optimized ethereal
+cases: meadow, grove, vista, woodland × 06:30, 12:00, 17:00, 00:00 × clear, cloudy,
+foggy, rain, thunderstorm. Each case has a PNG and settings text; source/binary
+hashes and diffs are in the capture root. Four contact sheets group each view's
+20 cases. Matrix movies are slideshows, not motion validation.
+
+Visual review found softer broad contrast, more readable shaded rock/trunk forms,
+preserved red foliage, and atmospheric depth. An initial night treatment was too
+bright and was revised to preserve nighttime darkness. Existing procedural canopy
+silhouettes, coarse haze shafts, and rain's separate lighting remain visible limits;
+these captures do not establish parity with Ghost of Tsushima's authored scenes.
+
+Reducing the bilateral grid from 256×128×16 to 128×64×16 and using four-fetch
+B-spline reconstruction produced 66.24 dB average PSNR over the matrix, with a
+61.51 dB minimum. This is agreement with the larger-grid implementation, not an
+artistic-quality metric. Intermediate contrast texture allocation dropped from
+approximately 12 MiB to 3 MiB. Streamed transfer and irradiance buffers allocate
+approximately 20.9 MiB and 4.3 MiB; GPU residency has not been instrumented.
+
+Transition testing caught two issues beyond the still matrix: nighttime lightning
+retained daylight-strength cloud radiance, and accelerated sunrise outran exposure
+adaptation. Flash scaling now applies consistently to direct light, ambient light,
+and cloud/environment radiance. Exposure adaptation scales with accelerated clock
+speed. A woodland travel path that entered rock geometry now follows the existing
+procedural path. These changes leave held-time, flash-free matrix cases unchanged.
+
+Local bounce uses static proxy geometry, eight transfer directions, and approximate
+six-axis sunlight visibility. It does not model moving indirect shadows, multiple
+bounces, or local specular reflections. Probe publication currently uploads the
+entire fixed transfer buffer; traversal performance must be considered separately
+from settled views. Cross-vendor GPU validation remains outstanding.

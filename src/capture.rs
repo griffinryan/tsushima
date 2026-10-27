@@ -13,6 +13,8 @@ use std::{path::PathBuf, time::Instant};
 #[derive(Resource)]
 pub struct VisualTest {
     pub view: usize,
+    matrix: bool,
+    applied_case: Option<u32>,
     pub travel: bool,
     pub output: PathBuf,
     pub fps: u32,
@@ -23,7 +25,7 @@ pub struct VisualTest {
     stable: u32,
     last_completed: u64,
     waiting: bool,
-    started: bool,
+    pub started: bool,
     deadline: Instant,
 }
 impl VisualTest {
@@ -68,12 +70,19 @@ impl VisualTest {
                 .is_none(),
             "capture output directory must be empty"
         );
+        let matrix = args.iter().any(|a| a == "--review-matrix");
         Some(Self {
+            matrix,
+            applied_case: None,
             travel: args.iter().any(|a| a == "--camera-travel"),
             view,
             output,
-            fps,
-            total: (duration * fps as f32).round().max(1.0) as u32,
+            fps: if matrix { 60 } else { fps },
+            total: if matrix {
+                80
+            } else {
+                (duration * fps as f32).round().max(1.0) as u32
+            },
             dt: 0.0,
             frame: 0,
             step: 0,
@@ -86,8 +95,9 @@ impl VisualTest {
     }
 }
 pub fn update(
-    lighting: Res<crate::lighting::Lighting>,
-    weather: Res<crate::weather::WeatherState>,
+    mut lighting: ResMut<crate::lighting::Lighting>,
+    mut weather: ResMut<crate::weather::WeatherState>,
+    mut look: ResMut<crate::look::LookSettings>,
     gpu: Res<crate::weather_render::WeatherGpu>,
     test: Option<ResMut<VisualTest>>,
     options: Res<RunOptions>,
@@ -100,10 +110,43 @@ pub fn update(
 ) {
     let Some(mut test) = test else { return };
     test.dt = 0.0;
+    if test.matrix && test.frame < test.total && test.applied_case != Some(test.frame) {
+        test.applied_case = Some(test.frame);
+        test.view = (test.frame / 20) as usize;
+        lighting.hour = [6.5, 12., 17., 0.][((test.frame % 20) / 5) as usize];
+        lighting.held = true;
+        let presets = [
+            crate::weather::Weather::Clear,
+            crate::weather::Weather::Cloudy,
+            crate::weather::Weather::Foggy,
+            crate::weather::Weather::Rain,
+            crate::weather::Weather::Thunderstorm,
+        ];
+        let quarter = weather.quarter;
+        let locked = weather.wind_locked;
+        *weather = crate::weather::WeatherState::new(presets[(test.frame % 5) as usize]);
+        weather.automatic = false;
+        weather.quarter = quarter;
+        weather.wind_locked = locked;
+        lighting.evaluate(weather.frame.sun);
+        look.evaluate(lighting.hour, weather.frame.storm);
+        lighting.ev100 = look
+            .fixed_ev
+            .unwrap_or(lighting.target_exposure() - look.compensation);
+        test.started = false;
+        test.stable = 0;
+    }
     *camera.0 = bookmark(test.view);
     if test.travel {
-        camera.0.translation.x += (clock.seconds * 0.15).sin() * 12.;
         camera.0.translation.z -= clock.seconds * 4.;
+        if test.view == 3 {
+            // Follow the authored procedural path rather than entering the rock receivers.
+            let path = crate::foliage::woodland_path(camera.0.translation.z);
+            camera.0.translation.x +=
+                (path - camera.0.translation.x) * (clock.seconds / 2.).clamp(0., 1.);
+        } else {
+            camera.0.translation.x += (clock.seconds * 0.15).sin() * 12.;
+        }
         camera.0.translation.y =
             crate::terrain::height(camera.0.translation.x, camera.0.translation.z) + 2.2;
     }
@@ -121,6 +164,11 @@ pub fn update(
         if streaming.counts().1 == 0
             && streaming.counts().0 > 100
             && streaming.completed == test.last_completed
+            && (!look.ethereal
+                || (streaming.probes_ready()
+                    && gpu.look_ready.load(std::sync::atomic::Ordering::Acquire)
+                    && gpu.probes_ready.load(std::sync::atomic::Ordering::Acquire)
+                        == streaming.probe_generation))
             && options.gpu_verified
             && options.cloud_verified
             && gpu.haze_ready.load(std::sync::atomic::Ordering::Acquire)
@@ -130,11 +178,22 @@ pub fn update(
             test.stable = 0;
         }
         test.last_completed = streaming.completed;
-        if test.stable < 90 {
+        if test.stable < if test.matrix { 12 } else { 90 } {
             return;
         }
         test.started = true;
-        std::fs::write(test.output.join("lighting.txt"),format!("seed={}\ntime_of_day={}\nday_length={}\ntime_held={}\nweather={}\nexposure_ev100={}\nshadow_cascades=4\nshadow_size=2048\nhaze=128x64x64\nsky_visibility=31x31x3\ngpu_ready=true\n",crate::terrain::SEED,lighting.hour,lighting.day_length,lighting.held,weather.target.name(),lighting.ev100)).expect("write lighting metadata");
+        if test.matrix {
+            std::fs::write(test.output.join(format!("{:06}.txt",test.frame)),format!("view={}\nhour={}\nweather={}\nexposure_ev100={}\n{look:#?}\nprobe_generation={}\n",test.view,lighting.hour,weather.target.name(),lighting.ev100,streaming.probe_generation)).expect("write matrix case");
+        }
+        std::fs::write(test.output.join("lighting.txt"),format!("seed={}\ntime_of_day={}\nday_length={}\ntime_held={}\nweather={}\nexposure_ev100={}\nshadow_cascades=4\nshadow_size=2048\nhaze=128x64x64\nsky_visibility=see-look-metadata\ngpu_ready=true\n",crate::terrain::SEED,lighting.hour,lighting.day_length,lighting.held,weather.target.name(),lighting.ev100)).expect("write lighting metadata");
+        std::fs::write(
+            test.output.join("look.txt"),
+            format!(
+                "{look:#?}\nprobe_generation={}\n",
+                streaming.probe_generation
+            ),
+        )
+        .expect("write look metadata");
         info!(
             "VISUAL ready: view={} camera={:?} frames={} fps={}",
             test.view, camera.0.translation, test.total, test.fps

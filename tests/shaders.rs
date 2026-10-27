@@ -201,3 +201,8 @@ fn haze_compiles() {
 fn sky_relighting_compiles() {
     compile("assets/shaders/sky_relight.wgsl", &[]);
 }
+
+#[test]
+fn ethereal_display_pipeline_compiles() {
+    compile("assets/shaders/look.wgsl", &[]);
+}

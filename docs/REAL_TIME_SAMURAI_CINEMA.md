@@ -354,3 +354,100 @@ incident-light field rather than tinting sprites to match a screenshot. Interior
 classification and probe leakage mitigation require authored or generated spatial
 semantics. These are useful next architectural boundaries; none follows merely
 from increasing tree density or adding flowers.
+
+
+## Ethereal look and streamed transfer
+
+This revision supersedes historical statements above that local contrast, artistic
+white balance, and local probes are unimplemented. The baseline look retains the
+previous renderer for comparisons. The ethereal look adds original adaptations of
+Patry's diffuse-lighting and display-mapping principles; it does not reconstruct
+Sucker Punch's proprietary renderer.
+
+### Streamed diffuse transport
+
+Terrain generation now includes static probe baking for the ethereal look, sharing
+the existing eight-task and two-upload-per-frame limits. Each 64 m tile contains
+9×9×3 probes at 8 m spacing and terrain-relative heights 1.5, 10, and 30 m. Border
+positions and sampling directions are identical. A fixed pool of 128 GPU slots and
+a 32×32 world directory bounds allocation and makes fragment lookups constant-time.
+Cancelled terrain jobs cannot publish obsolete probe data. Removed slots are
+invalidated before reuse; capture readiness tracks the uploaded generation and
+first queued relight.
+
+Each probe stores nine monochrome sky-visibility coefficients and eight static
+transfer samples. Samples contain a receiving position, normal, reflectance,
+transport weight, sky openness, and six-axis directional visibility. CPU tracing
+uses terrain and static porous canopy/trunk/rock proxies out to 128 m. The proxy
+set includes neighboring geometry independent of terrain residency or visual LOD.
+Grass and moving leaves are intentionally absent from the transport bake.
+
+GPU relighting integrates the shared sky and adds one-bounce diffuse sky and
+sun/moon contributions, with runtime cloud attenuation. The six-axis visibility
+interpolation and eight transfer directions are coarse approximations: narrow
+occluders and indirect shadows cannot match ray tracing. This is neither a full
+light-transfer matrix nor multi-bounce GI. Terrain reflectance follows the actual
+procedural palette; canopy and bark use representative diffuse reflectances.
+Exposure never enters transport, and zero illumination yields zero bounced light.
+The old constant warm ground term is absent in streamed probes.
+
+Tiles fade in over 0.5 simulation seconds and taper toward the open environment
+within 16 m of unavailable neighbors. Distant surfaces retain environment lighting.
+Static geometry supplies bounce visibility while the existing directional shadow
+path preserves animated foliage detail. Local specular reflections are deferred.
+
+### HDR contrast and color
+
+The HDR pass runs after bloom and before display mapping/UI. A 128×64×16 bilateral
+grid stores weighted log luminance over a clamped −12 to +8 stop domain. Spatial
+Gaussian filtering is blended 40/60 with a wide 64×32 Gaussian image, reconstructed
+with bicubic B-spline weights. These choices adapt Patry's documented ringing
+mitigation. The operator compresses broad contrast while keeping detail strength
+at unity. It has no temporal image history and therefore no reprojection trails.
+
+Bradford chromatic adaptation maps neutral white to the desired linear RGB white.
+Highlight mapping uses AP1 primaries with red x=0.75, normalized to D65 for our scene
+space, and a fitted rational filmic curve. This curve/white normalization is our
+choice, not a claim about the game's exact output transform. Out-of-gamut colors
+compress toward neutral. Bevy's ACES pass is disabled only in ethereal mode, avoiding
+a second display transform; framebuffer encoding still supplies the final sRGB
+conversion. Scene rendering already applies exposure, so this pass does not apply
+it again.
+
+Night adaptation uses the presentation's cone gain and opponent-space rod-delta
+structure. Hunt-Pointer-Estevez cones and an approximate RGB rod response replace
+the talk's spectral fit. A bounded luminance envelope and an artistic strength
+scale make the contribution fade out in bright regions. This is an explicitly
+approximate low-light model, not the published model's measured spectral calibration.
+Its receptor input is reconstructed from scene-linear color before local contrast,
+so fixed exposure does not redefine whether a surface is in low light.
+
+LookSettings controls compensation, broad/detail contrast, destination white,
+bloom, haze height/density/phase, diffuse bounce strength, and night response.
+Continuous functions of solar elevation and weather avoid preset jumps at dawn,
+dusk, and midnight. `--exposure-ev100` bypasses adaptation for controlled comparisons.
+
+### Allocation and acceptance
+
+The fixed transfer buffer uses approximately 20.9 MiB and diffuse SH approximately
+4.3 MiB; the seven-pass local-contrast path allocates approximately 3 MiB of
+RGBA16F intermediates. These are allocation estimates, not measured GPU residency.
+Geometry and probe publication share an upload budget, but publishing a changed
+transfer generation currently updates the whole fixed buffer. Benchmark streaming
+stalls independently from settled rendering before increasing probe density.
+
+Acceptance targets are luminous highlights, soft atmospheric depth, readable
+shaded materials, and distinct nighttime lighting. Keep comparisons deterministic
+and compare the complete look separately from fixed-exposure lighting comparisons.
+
+The contrast grid was reduced from 256×128×16 after GPU measurements exposed its
+cost. The filter radius scales with resolution, retaining the same screen-space
+footprint. Detail remains full resolution. Ethereal lightning scales direct, ambient, and cloud
+flash energy with scene sky illumination (not camera exposure), preventing
+the inherited daylight flash strength from washing out a moonlit scene.
+
+The four-fetch hardware-bilinear formulation of bicubic B-spline reconstruction
+replaces sixteen full-resolution texture fetches without changing its kernel.
+Across the 80-case matrix, the reduced grid plus reconstruction optimization
+measured 66.24 dB average PSNR against the larger-grid version (minimum 61.51 dB).
+This measures agreement between implementations, not artistic quality.

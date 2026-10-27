@@ -219,8 +219,6 @@ pub fn update(
     keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<WeatherState>,
     mut wind: ResMut<WindSettings>,
-
-    mut ambient: ResMut<GlobalAmbientLight>,
 ) {
     if visual.is_none() {
         if keys.just_pressed(KeyCode::KeyN) {
@@ -262,7 +260,6 @@ pub fn update(
         wind.turbulence = 0.35 + f.storm * 0.1;
         wind.leaf_rate = 1.8 + f.storm * 0.7;
     }
-    ambient.brightness = state.flash * 150.;
 }
 
 #[cfg(test)]
