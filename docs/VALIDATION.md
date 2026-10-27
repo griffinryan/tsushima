@@ -5,11 +5,13 @@ Validated in the restricted macOS workspace on 2026-10-26, using Rust 1.98.1 and
 ## Completed
 
 - Native development build.
-- Nine Rust tests: finite/deterministic sampling; shared terrain edges; grass root placement; tree bounds; nonempty impostor alpha silhouettes; calm wind; continuous wind; tile coordinates; and the complete CPU scene/control setup with asynchronous streaming and asset reclamation across four teleports.
+- Ten Rust tests: finite/deterministic sampling; shared terrain edges; grass root placement; tree bounds; nonempty impostor alpha silhouettes; calm wind; continuous wind; tile coordinates; the complete CPU scene/control setup with asynchronous streaming and asset reclamation across four teleports; and leaf compute binding access/offset validation against the production layout.
 - Four offline Naga shader composition/validation tests against the actual Bevy 0.19.1 shader sources: forward vegetation, shadow vegetation, depth/normal vegetation, and leaf compute.
 - Clippy with warnings denied and rustfmt checking.
 
 The shader suite requires the downloaded Bevy crate sources under Cargo's registry cache. It resolves `CARGO_HOME`, falling back to the user's home directory.
+
+The leaf layout regression test reproduced the reported pipeline mismatch before the fix. Bindings 0 and 2 now use `storage_buffer_read_only(false)`; binding 1 retains `storage_buffer(false)`. All three disable dynamic offsets to match dispatch. Offline shader compilation alone does not validate this Rust/WGSL binding contract.
 
 ## Blocked by this execution environment
 

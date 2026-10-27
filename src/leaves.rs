@@ -14,7 +14,10 @@ use bevy::{
         extract_resource::{ExtractResource, ExtractResourcePlugin},
         gpu_readback::{Readback, ReadbackComplete},
         render_asset::RenderAssets,
-        render_resource::{binding_types::storage_buffer, *},
+        render_resource::{
+            binding_types::{storage_buffer, storage_buffer_read_only},
+            *,
+        },
         renderer::{RenderContext, RenderDevice, RenderGraph},
         storage::{GpuShaderBuffer, ShaderBuffer},
     },
@@ -144,18 +147,22 @@ struct Pipeline {
 }
 #[derive(Resource)]
 struct Bindings(BindGroup);
-fn init_pipeline(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCache>) {
-    let layout = BindGroupLayoutDescriptor::new(
+fn leaf_bind_group_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
         "leaf simulation",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::COMPUTE,
             (
-                storage_buffer::<Vec<Vec4>>(true),
+                // The boolean controls dynamic offsets, not storage access.
+                storage_buffer_read_only::<Vec<Vec4>>(false),
                 storage_buffer::<Vec<Vec4>>(false),
-                storage_buffer::<Vec<Vec4>>(true),
+                storage_buffer_read_only::<Vec<Vec4>>(false),
             ),
         ),
-    );
+    )
+}
+fn init_pipeline(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCache>) {
+    let layout = leaf_bind_group_layout();
     let pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
         label: Some("leaf integration".into()),
         layout: vec![layout.clone()],
@@ -211,4 +218,38 @@ fn simulate(
     pass.set_pipeline(compute);
     pass.set_bind_group(0, &bindings.0, &[]);
     pass.dispatch_workgroups(COUNT as u32 / 64, 1, 1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaf_layout_matches_shader_access_without_dynamic_offsets() {
+        let layout = leaf_bind_group_layout();
+        assert_eq!(layout.entries.len(), 3);
+        for (binding, read_only) in [true, false, true].into_iter().enumerate() {
+            let entry = &layout.entries[binding];
+            assert_eq!(entry.binding, binding as u32);
+            assert_eq!(entry.visibility, ShaderStages::COMPUTE);
+            assert_eq!(entry.count, None);
+            let BindingType::Buffer {
+                ty,
+                has_dynamic_offset,
+                ..
+            } = entry.ty
+            else {
+                panic!("binding {binding} must be a storage buffer");
+            };
+            assert_eq!(
+                ty,
+                BufferBindingType::Storage { read_only },
+                "binding {binding}"
+            );
+            assert!(
+                !has_dynamic_offset,
+                "binding {binding} receives no dynamic offsets"
+            );
+        }
+    }
 }
