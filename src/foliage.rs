@@ -1,0 +1,360 @@
+use crate::{
+    terrain::{self, Geometry, random},
+    wind::WindBuffer,
+};
+use bevy::{
+    pbr::{ExtendedMaterial, MaterialExtension},
+    prelude::*,
+    render::{render_resource::AsBindGroup, storage::ShaderBuffer},
+    shader::ShaderRef,
+};
+
+pub type FoliageMaterial = ExtendedMaterial<StandardMaterial, Vegetation>;
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct Vegetation {
+    #[storage(100, read_only)]
+    pub wind: Handle<ShaderBuffer>,
+    #[storage(101, read_only)]
+    pub instances: Handle<ShaderBuffer>,
+    // x: kind (grass, canopy, wood, detached leaf); y: LOD; z: reserved; w: reserved
+    #[uniform(102)]
+    pub settings: Vec4,
+}
+impl MaterialExtension for Vegetation {
+    fn vertex_shader() -> ShaderRef {
+        "shaders/vegetation.wgsl".into()
+    }
+    fn prepass_vertex_shader() -> ShaderRef {
+        "shaders/vegetation.wgsl".into()
+    }
+}
+#[derive(Resource)]
+pub struct FoliageAssets {
+    pub grass_meshes: [Handle<Mesh>; 3],
+    pub bark: Handle<FoliageMaterial>,
+    pub canopy: Handle<FoliageMaterial>,
+    pub tree_meshes: Vec<[Handle<Mesh>; 3]>,
+    pub trunk_meshes: Vec<Handle<Mesh>>,
+    pub impostor_materials: Vec<Handle<FoliageMaterial>>,
+}
+pub const GRASS_COUNTS: [usize; 3] = [2048, 512, 128];
+pub const PATCH: f32 = 16.0;
+
+pub fn material(
+    wind: Handle<ShaderBuffer>,
+    instances: Handle<ShaderBuffer>,
+    kind: f32,
+    lod: f32,
+) -> FoliageMaterial {
+    ExtendedMaterial {
+        base: StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: 0.9,
+            reflectance: 0.15,
+            diffuse_transmission: if kind == 2.0 { 0.0 } else { 0.35 },
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        },
+        extension: Vegetation {
+            wind,
+            instances,
+            settings: Vec4::new(kind, lod, 0.0, 0.0),
+        },
+    }
+}
+
+pub fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<FoliageMaterial>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    wind: Res<WindBuffer>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let dummy = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 3]));
+    let bark = materials.add(material(wind.0.clone(), dummy.clone(), 2.0, 0.0));
+    let canopy = materials.add(material(wind.0.clone(), dummy.clone(), 1.0, 0.0));
+    let grass_meshes =
+        std::array::from_fn(|lod| meshes.add(grass_template(GRASS_COUNTS[lod], [4, 3, 2][lod])));
+    let mut tree_meshes = Vec::new();
+    let mut trunk_meshes = Vec::new();
+    let mut impostor_materials = Vec::new();
+    for variant in 0..6 {
+        let (trunk, near) = tree(variant, 0);
+        let (impostor, image) = crate::impostor::bake(&trunk, &near);
+        let mut mat = material(wind.0.clone(), dummy.clone(), 1.0, 0.0);
+        mat.base.base_color_texture = Some(images.add(image));
+        mat.base.alpha_mode = AlphaMode::Mask(0.4);
+        impostor_materials.push(materials.add(mat));
+        trunk_meshes.push(meshes.add(trunk));
+        tree_meshes.push([
+            meshes.add(near),
+            meshes.add(tree(variant, 1).1),
+            meshes.add(impostor),
+        ]);
+    }
+    commands.insert_resource(FoliageAssets {
+        grass_meshes,
+        bark,
+        canopy,
+        tree_meshes,
+        trunk_meshes,
+        impostor_materials,
+    });
+}
+
+pub fn grass_template(count: usize, segments: u32) -> Mesh {
+    let mut g = Geometry::default();
+    for blade in 0..count {
+        let start = g.positions.len() as u32;
+        for j in 0..=segments {
+            for side in [-1.0, 1.0] {
+                let t = j as f32 / segments as f32;
+                g.vertex(
+                    Vec3::new(side, t, 0.0),
+                    Vec3::Y,
+                    Vec4::ONE,
+                    Vec2::new((side + 1.0) * 0.5, t),
+                    Vec2::new(blade as f32, 0.0),
+                );
+            }
+        }
+        for j in 0..segments {
+            let i = start + j * 2;
+            g.triangle(i, i + 2, i + 1);
+            g.triangle(i + 1, i + 2, i + 3);
+        }
+    }
+    g.mesh()
+}
+
+pub fn grass_data(x: i32, z: i32) -> Vec<Vec4> {
+    let seed = terrain::tile_seed(x, z);
+    let mut data = Vec::with_capacity(GRASS_COUNTS[0] * 3);
+    for i in 0..GRASS_COUNTS[0] as u32 {
+        let rx = random(seed, i * 5) * PATCH;
+        let rz = random(seed, i * 5 + 1) * PATCH;
+        let wx = x as f32 * PATCH + rx;
+        let wz = z as f32 * PATCH + rz;
+        let h = 0.40 + random(seed, i * 5 + 2) * 0.55;
+        let angle = random(seed, i * 5 + 3) * std::f32::consts::TAU;
+        let tint = terrain::meadow_color(wx, wz) * 1.65;
+        data.extend([
+            Vec4::new(rx, terrain::height(wx, wz), rz, h),
+            Vec4::new(
+                angle.cos(),
+                angle.sin(),
+                0.025 + random(seed, i * 5 + 4) * 0.02,
+                random(seed, i + 811),
+            ),
+            Vec4::new(tint.x, tint.y, tint.z, 1.0),
+        ]);
+    }
+    data
+}
+
+pub fn leaf(
+    g: &mut Geometry,
+    center: Vec3,
+    right: Vec3,
+    up: Vec3,
+    color: Vec4,
+    flex: f32,
+    id: f32,
+) {
+    // A geometric lobed silhouette, avoiding transparent rectangular leaf cards.
+    let shape = [
+        Vec2::new(0.0, -0.8),
+        Vec2::new(-0.35, -0.2),
+        Vec2::new(-1.0, 0.05),
+        Vec2::new(-0.48, 0.40),
+        Vec2::new(-0.55, 0.82),
+        Vec2::new(-0.16, 0.65),
+        Vec2::new(0.0, 1.15),
+        Vec2::new(0.16, 0.65),
+        Vec2::new(0.55, 0.82),
+        Vec2::new(0.48, 0.4),
+        Vec2::new(1.0, 0.05),
+        Vec2::new(0.35, -0.2),
+    ];
+    let n = right.cross(up).normalize_or_zero();
+    let base = g.vertex(
+        center + n * 0.025,
+        n,
+        color,
+        Vec2::splat(0.5),
+        Vec2::new(id, flex),
+    );
+    for p in shape {
+        g.vertex(
+            center + right * p.x + up * p.y,
+            n,
+            color,
+            Vec2::new(p.x, p.y),
+            Vec2::new(id, flex),
+        );
+    }
+    for i in 0..12 {
+        g.triangle(base, base + 1 + i, base + 1 + (i + 1) % 12);
+    }
+}
+fn branch(g: &mut Geometry, a: Vec3, b: Vec3, r0: f32, r1: f32) {
+    let axis = (b - a).normalize();
+    let u = axis.any_orthonormal_vector();
+    let v = axis.cross(u);
+    let start = g.positions.len() as u32;
+    for (p, r) in [(a, r0), (b, r1)] {
+        for j in 0..7 {
+            let angle = j as f32 / 7.0 * std::f32::consts::TAU;
+            let n = u * angle.cos() + v * angle.sin();
+            let tint = 0.7 + 0.25 * angle.cos();
+            g.vertex(
+                p + n * r,
+                n,
+                Vec4::new(0.12, 0.075, 0.042, 1.0) * Vec4::new(tint, tint, tint, 1.0),
+                Vec2::ZERO,
+                Vec2::ZERO,
+            );
+        }
+    }
+    for j in 0..7 {
+        let a = start + j;
+        let b = start + (j + 1) % 7;
+        g.triangle(a, b, a + 7);
+        g.triangle(b, b + 7, a + 7);
+    }
+}
+fn tree(variant: u32, lod: usize) -> (Mesh, Mesh) {
+    let seed = terrain::hash(variant + 872);
+    let mut wood = Geometry::default();
+    let mut leaves = Geometry::default();
+    let trunk_top = Vec3::new(0.6, 7.0, 0.3);
+    branch(&mut wood, Vec3::ZERO, trunk_top, 0.42, 0.10);
+    let palette = if variant == 0 {
+        Vec4::new(0.56, 0.065, 0.025, 1.0)
+    } else if variant == 1 {
+        Vec4::new(0.28, 0.34, 0.045, 1.0)
+    } else {
+        Vec4::new(0.63, 0.29 + variant as f32 * 0.025, 0.035, 1.0)
+    };
+    for b in 0..12u32 {
+        let angle = b as f32 * 2.399 + variant as f32;
+        let start = Vec3::new(0.25, 3.0 + b as f32 * 0.30, 0.1);
+        let end = Vec3::new(
+            angle.cos() * 3.6,
+            6.0 + random(seed, b) * 3.8,
+            angle.sin() * 3.6,
+        );
+        branch(&mut wood, start, end, 0.15, 0.025);
+        let count = [150, 44, 9][lod];
+        for j in 0..count {
+            let i = b * 1000 + j;
+            let az = random(seed, i + 97) * std::f32::consts::TAU;
+            let y = random(seed, i + 321) * 2.0 - 1.0;
+            let radius = (1.0 - y * y).sqrt();
+            let p = end
+                + Vec3::new(az.cos() * radius * 2.1, y * 1.6, az.sin() * radius * 2.1)
+                    * (0.4 + random(seed, i + 4) * 0.6);
+            let tilt = Quat::from_euler(
+                EulerRot::YXZ,
+                az,
+                random(seed, i + 57) * 2.3,
+                random(seed, i + 88),
+            );
+            let scale = [0.24, 0.46, 0.95][lod] * (0.65 + random(seed, i + 3) * 0.65);
+            let c = palette
+                * Vec4::new(
+                    0.7 + random(seed, i + 19) * 0.45,
+                    0.7 + random(seed, i + 19) * 0.45,
+                    0.8,
+                    1.0,
+                );
+            leaf(
+                &mut leaves,
+                p,
+                tilt * Vec3::X * scale,
+                tilt * Vec3::Y * scale,
+                c,
+                1.0,
+                0.0,
+            );
+        }
+    }
+    (wood.mesh(), leaves.mesh())
+}
+
+#[derive(Clone, Copy)]
+pub struct TreePlacement {
+    pub position: Vec3,
+    pub scale: f32,
+    pub rotation: f32,
+    pub variant: usize,
+}
+pub fn tree_placements() -> Vec<TreePlacement> {
+    let mut trees = vec![
+        TreePlacement {
+            position: Vec3::new(18.0, terrain::height(18.0, -22.0), -22.0),
+            scale: 1.3,
+            rotation: 0.0,
+            variant: 0,
+        },
+        TreePlacement {
+            position: Vec3::new(-24.0, terrain::height(-24.0, -45.0), -45.0),
+            scale: 1.1,
+            rotation: 1.0,
+            variant: 3,
+        },
+    ];
+    for z in -22..22 {
+        for x in -22..22 {
+            let seed = terrain::tile_seed(x, z);
+            let wx = x as f32 * 46.0 + random(seed, 0) * 38.0;
+            let wz = z as f32 * 46.0 + random(seed, 1) * 38.0;
+            if wx.abs() > 980.0 || wz.abs() > 980.0 || Vec2::new(wx, wz).length() < 55.0 {
+                continue;
+            }
+            let grove = (wx * 0.012).sin() * (wz * 0.017 + 0.4).cos();
+            if grove > 0.28 || random(seed, 2) > 0.975 {
+                trees.push(TreePlacement {
+                    position: Vec3::new(wx, terrain::height(wx, wz), wz),
+                    scale: 0.85 + random(seed, 3) * 0.75,
+                    rotation: random(seed, 4) * std::f32::consts::TAU,
+                    variant: (terrain::hash(seed) % 6) as usize,
+                });
+            }
+        }
+    }
+    trees
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn impostors_have_a_nonempty_cutout_silhouette() {
+        let (wood, canopy) = tree(0, 0);
+        let (_, image) = crate::impostor::bake(&wood, &canopy);
+        let data = image.data.unwrap();
+        let visible = data.as_chunks::<4>().0.iter().filter(|p| p[3] != 0).count();
+        let ratio = visible as f32 / (data.len() / 4) as f32;
+        assert!(
+            (0.03..0.80).contains(&ratio),
+            "invalid cutout coverage: {ratio}"
+        );
+    }
+    #[test]
+    fn grass_roots_stay_on_terrain() {
+        let d = grass_data(-3, 5);
+        for b in d.as_chunks::<3>().0 {
+            assert!((b[0].y - terrain::height(-48.0 + b[0].x, 80.0 + b[0].z)).abs() < 0.0001);
+        }
+    }
+    #[test]
+    fn trees_inside_world() {
+        assert!(
+            tree_placements()
+                .iter()
+                .all(|t| t.position.x.abs() < 1000.0 && t.position.z.abs() < 1000.0)
+        );
+    }
+}

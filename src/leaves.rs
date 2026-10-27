@@ -1,0 +1,214 @@
+use crate::{
+    camera::Explorer,
+    foliage::{self, FoliageMaterial},
+    terrain::Geometry,
+    wind::WindBuffer,
+    world::Trees,
+};
+use bevy::{
+    camera::visibility::NoFrustumCulling,
+    core_pipeline::schedule::camera_driver,
+    prelude::*,
+    render::{
+        Render, RenderApp, RenderStartup, RenderSystems,
+        extract_resource::{ExtractResource, ExtractResourcePlugin},
+        gpu_readback::{Readback, ReadbackComplete},
+        render_asset::RenderAssets,
+        render_resource::{binding_types::storage_buffer, *},
+        renderer::{RenderContext, RenderDevice, RenderGraph},
+        storage::{GpuShaderBuffer, ShaderBuffer},
+    },
+};
+const COUNT: usize = 512;
+#[derive(Resource, Clone, ExtractResource)]
+pub struct LeafBuffers {
+    pub wind: Handle<ShaderBuffer>,
+    pub particles: Handle<ShaderBuffer>,
+    pub emitters: Handle<ShaderBuffer>,
+}
+pub struct LeavesPlugin;
+impl Plugin for LeavesPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(ExtractResourcePlugin::<LeafBuffers>::default());
+        app.sub_app_mut(RenderApp)
+            .add_systems(RenderStartup, init_pipeline)
+            .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
+            .add_systems(RenderGraph, simulate.before(camera_driver));
+    }
+}
+pub fn setup(
+    mut commands: Commands,
+    wind: Res<WindBuffer>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<FoliageMaterial>>,
+) {
+    let mut data = Vec::new();
+    let mut g = Geometry::default();
+    for i in 0..COUNT {
+        data.extend([
+            Vec4::ZERO,
+            Vec4::ZERO,
+            Vec4::new(i as f32 * 1.73, 0.0, 0.0, 0.0),
+        ]);
+        foliage::leaf(
+            &mut g,
+            Vec3::ZERO,
+            Vec3::X * 0.13,
+            Vec3::Y * 0.13,
+            Vec4::new(0.65, 0.23 + (i % 4) as f32 * 0.06, 0.025, 1.0),
+            0.0,
+            i as f32,
+        );
+    }
+    data.extend([Vec4::ZERO, Vec4::ZERO]);
+    let particles = buffers.add(ShaderBuffer::from(data));
+    commands
+        .spawn(Readback::buffer_range(
+            particles.clone(),
+            (COUNT * 3 * 16) as u64,
+            32,
+        ))
+        .observe(
+            |event: On<ReadbackComplete>,
+             mut commands: Commands,
+             mut options: ResMut<crate::camera::RunOptions>| {
+                let data: Vec<Vec4> = event.to_shader_type();
+                if data.len() < 2 || data[1].w != 1.0 {
+                    return;
+                }
+                let p = Vec3::new(64.0, 8.0, -32.0);
+                let expected =
+                    crate::wind::sample_wind(p, 3.0, &crate::wind::WindSettings::default());
+                assert!(
+                    (data[0].truncate() - expected).length() < 0.002,
+                    "CPU/GPU wind mismatch"
+                );
+                assert!(
+                    (data[1].x - crate::terrain::height(p.x, p.z)).abs() < 0.002,
+                    "CPU/GPU terrain mismatch"
+                );
+                options.gpu_verified = true;
+                info!("GPU wind and terrain parity verified");
+                commands.entity(event.entity).despawn();
+            },
+        );
+    let emitters = buffers.add(ShaderBuffer::from(vec![Vec4::new(0.0, 0.0, 0.0, -1.0); 32]));
+    let mat = materials.add(foliage::material(
+        wind.0.clone(),
+        particles.clone(),
+        3.0,
+        0.0,
+    ));
+    commands.spawn((
+        Name::new("GPU falling leaves"),
+        Mesh3d(meshes.add(g.mesh())),
+        MeshMaterial3d(mat),
+        NoFrustumCulling,
+    ));
+    commands.insert_resource(LeafBuffers {
+        wind: wind.0.clone(),
+        particles,
+        emitters,
+    });
+}
+pub fn emitters(
+    camera: Single<&Transform, With<Explorer>>,
+    trees: Res<Trees>,
+    handles: Res<LeafBuffers>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let mut nearby: Vec<_> = trees
+        .0
+        .iter()
+        .filter(|t| t.position.distance(camera.translation) < 95.0)
+        .collect();
+    nearby.sort_by(|a, b| {
+        a.position
+            .distance_squared(camera.translation)
+            .total_cmp(&b.position.distance_squared(camera.translation))
+    });
+    let mut data = vec![Vec4::new(0.0, 0.0, 0.0, -1.0); 32];
+    for (i, t) in nearby.iter().take(16).enumerate() {
+        data[i * 2] = t.position.extend(t.scale);
+        data[i * 2 + 1] = Vec4::new(t.rotation, 0.0, 0.0, 0.0);
+    }
+    if let Some(mut b) = buffers.get_mut(&handles.emitters) {
+        b.set_data(data);
+    }
+}
+#[derive(Resource)]
+struct Pipeline {
+    layout: BindGroupLayoutDescriptor,
+    pipeline: CachedComputePipelineId,
+}
+#[derive(Resource)]
+struct Bindings(BindGroup);
+fn init_pipeline(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCache>) {
+    let layout = BindGroupLayoutDescriptor::new(
+        "leaf simulation",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::COMPUTE,
+            (
+                storage_buffer::<Vec<Vec4>>(true),
+                storage_buffer::<Vec<Vec4>>(false),
+                storage_buffer::<Vec<Vec4>>(true),
+            ),
+        ),
+    );
+    let pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("leaf integration".into()),
+        layout: vec![layout.clone()],
+        shader: assets.load("shaders/leaves.wgsl"),
+        entry_point: Some("simulate".into()),
+        ..default()
+    });
+    commands.insert_resource(Pipeline { layout, pipeline });
+}
+fn prepare(
+    mut commands: Commands,
+    pipeline: Res<Pipeline>,
+    handles: Option<Res<LeafBuffers>>,
+    buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    device: Res<RenderDevice>,
+    cache: Res<PipelineCache>,
+) {
+    let Some(handles) = handles else {
+        return;
+    };
+    let (Some(wind), Some(particles), Some(emitters)) = (
+        buffers.get(&handles.wind),
+        buffers.get(&handles.particles),
+        buffers.get(&handles.emitters),
+    ) else {
+        return;
+    };
+    commands.insert_resource(Bindings(device.create_bind_group(
+        "leaf simulation",
+        &cache.get_bind_group_layout(&pipeline.layout),
+        &BindGroupEntries::sequential((
+            wind.buffer.as_entire_binding(),
+            particles.buffer.as_entire_binding(),
+            emitters.buffer.as_entire_binding(),
+        )),
+    )));
+}
+fn simulate(
+    mut context: RenderContext,
+    pipeline: Res<Pipeline>,
+    bindings: Option<Res<Bindings>>,
+    cache: Res<PipelineCache>,
+) {
+    let Some(bindings) = bindings else {
+        return;
+    };
+    let Some(compute) = cache.get_compute_pipeline(pipeline.pipeline) else {
+        return;
+    };
+    let mut pass = context
+        .command_encoder()
+        .begin_compute_pass(&ComputePassDescriptor::default());
+    pass.set_pipeline(compute);
+    pass.set_bind_group(0, &bindings.0, &[]);
+    pass.dispatch_workgroups(COUNT as u32 / 64, 1, 1);
+}

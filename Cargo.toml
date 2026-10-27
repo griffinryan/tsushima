@@ -1,0 +1,26 @@
+[package]
+name = "tsushima"
+version = "0.1.0"
+edition = "2024"
+description = "A wind-driven early-autumn landscape in native Bevy"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { version = "=0.19.1", default-features = false, features = ["default_app", "std", "multi_threaded", "bevy_winit", "3d_bevy_render", "ui", "default_font", "png", "x11"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[lints.clippy]
+type_complexity = "allow"
+too_many_arguments = "allow"
+
+[dev-dependencies]
+naga_oil = { version = "=0.22.0", default-features = false }
