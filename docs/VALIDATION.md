@@ -165,3 +165,94 @@ silhouettes remain visible limitations of the original scene.
 Cloud lighting and environment-map convolution are approximations; this is not
 visual or algorithmic parity with Ghost of Tsushima. There is no rain occlusion
 beneath tree canopies, puddle accumulation, or weather audio in this implementation.
+
+## Fluffier clouds: Real-Time Samurai Cinema adaptation (2026-10-27)
+
+Research and implementation rationale: [Real-Time Samurai Cinema](REAL_TIME_SAMURAI_CINEMA.md).
+The baseline was rebuilt before editing. Final captures use the same camera,
+exposure, weather selection, simulation timing, and backend as the baseline.
+All measurements here are Apple M3 Pro / Metal, 1920×1080, default half-resolution
+clouds unless explicitly labeled quarter. Source and executable hashes, command
+settings, revision, and working-tree diffs accompany each capture directory.
+
+### Automated checks
+
+- `cargo test --offline`: 20 CPU tests and 5 shader-composition tests passed.
+- `cargo clippy --offline --all-targets -- -D warnings`: passed.
+- Release build and GPU smoke: passed; 720-frame completion, wind/terrain parity,
+  and the new cloud checks were observed. A duplicate asynchronous readback
+  callback warning found during development was corrected with an already-verified
+  guard; final capture logs verify each cloud check once.
+- The one-time GPU suite checks eight known cloud-layer intersections, including
+  horizontal rays and cameras below/inside/above the layer, plus 32 finite/bounded
+  density, light-transmittance, and phase-function samples. Capture startup and
+  smoke completion require GPU validation. These checks do not constitute a full
+  physical accuracy test or image-quality proof.
+- CPU cloud tests cover periodicity across all three axes, negative coordinates,
+  channel-wise mip averaging, and constant-field preservation through the full chain.
+
+### Visual evidence
+
+Baseline directories: `captures/cloud-baseline-clear` and
+`captures/cloud-baseline-cloudy` (vista, one second, one frame per second).
+Final clear/cloudy directories contain all three bookmarks; remaining presets
+and the quarter-resolution comparison use vista.
+
+| Artifact | Purpose |
+| --- | --- |
+| [Clear before/after](../captures/cloud-clear-before-after.png) | Matched vista; baseline on left, updated clouds on right |
+| [Cloudy before/after](../captures/cloud-cloudy-before-after.png) | Cloud bodies and blue-sky gaps replacing broad smooth cover |
+| `captures/cloud-final-clear/` | Meadow, grove, vista; rounded shapes, lit rims, shaded bodies, foreground occlusion |
+| `captures/cloud-final-cloudy/` | Larger clusters and stronger shadowing without collapsing fair-weather cover into a uniform sheet |
+| `captures/cloud-final-foggy/`, `cloud-final-rain/`, `cloud-final-thunderstorm/` | Dense wet-weather cover and preserved fog/rain compositing |
+| `captures/cloud-final-quarter/` | Same density field and large-scale appearance at reduced resolution |
+| `captures/cloud-final-clear-to-cloudy/`, `cloud-final-cloudy-to-clear/` | Ten-second sequences at six captured frames per second |
+| `captures/cloud-final-clear-to-thunderstorm/`, `cloud-final-thunderstorm-to-clear/` | Ten-second sequences covering both storm transition directions |
+
+The revision produces round silhouettes and differentiated interiors. Development
+captures exposed regular slab-sampling bands; fixed spatial offsets and a small
+premultiplied reconstruction filter reduce them. Fine distant detail remains soft,
+and some spatial sampling texture can remain, especially at quarter resolution.
+These are original procedural clouds, not visual parity with the source game's
+more detailed modeling and complete atmospheric lighting pipeline.
+
+The GPU intersection tests cover unusual camera elevations numerically. Interactive
+flight through the layer, live window resizing, and manual pause/resume have not
+been separately exercised in this revision. Existing weather/wind continuity unit
+tests pass. The far-depth compositor still cannot correctly obscure opaque geometry
+located inside cloud volumes. Windows/Vulkan/DX12 remain unmeasured.
+
+### Uncaptured performance
+
+Fresh 15-second runs, excluding the existing three-second warm-up, with no parallel
+renderer or build workload. Stationary transitions start after five simulation
+seconds. These are whole-frame measurements, not isolated GPU cloud-pass timings.
+
+| Run | Baseline median / p95 | Updated median / p95 | Updated max |
+| --- | --- | --- | --- |
+| Stationary clear → cloudy, whole sample | 20.17 / 38.80 ms | 24.01 / 38.28 ms | 44.96 ms |
+| Stationary initial clear | 18.98 / 37.23 ms | 22.20 / 40.01 ms | 41.87 ms |
+| Stationary transition | 20.35 / 38.70 ms | 24.69 / 38.69 ms | 43.21 ms |
+| Stationary settled cloudy | 20.54 / 39.39 ms | 23.65 / 37.52 ms | 44.96 ms |
+| Cloudy traversal | 20.14 / 38.85 ms | 23.05 / 38.61 ms | 42.90 ms |
+
+No measured frames exceeded 50 ms in these samples. The additional median cost is
+3.84 ms (19.0%) for the stationary sample and 2.91 ms (14.4%) for traversal. Resident
+patch peaks remained 441 stationary / 443 traversal. Procedural noise is generated
+once; empty density samples and opaque ray tails terminate early. Higher sampling
+and more structured lighting still cost more than the old mostly smooth field.
+The 60-fps target is **not met**. Quarter resolution remains available as a quality
+tradeoff; its appearance was checked, but its performance was not separately timed.
+
+Logs: `captures/cloud-baseline-benchmark.log`, `cloud-baseline-traversal.log`,
+`cloud-final-stationary.log`, and `cloud-final-traversal.log`. All 14 final visual
+runs completed and logged one successful cloud-validation result each, without
+shader errors or panics. Four transition sequences each contain 60 frames spanning
+ten simulation seconds. Contact-sheet inspection shows continuous weather-driven
+coverage and lighting changes; it cannot rule out every motion artifact at higher
+playback rates. Capture readback pauses are not included in the benchmarks.
+
+Final smoke log: `captures/cloud-final-smoke.log` (720 frames, 441 generated
+patches, both GPU validations passed). The final executable and every source hash
+match the final capture metadata. No render-source changes were made after those
+captures.

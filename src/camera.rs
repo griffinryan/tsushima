@@ -30,6 +30,7 @@ pub struct DebugView(pub u8);
 pub struct RunOptions {
     pub smoke: bool,
     pub gpu_verified: bool,
+    pub cloud_verified: bool,
     pub benchmark: bool,
     pub benchmark_seconds: f32,
     pub benchmark_stationary: bool,
@@ -423,8 +424,8 @@ pub fn automation(
             );
         }
         assert!(
-            !options.smoke || options.gpu_verified,
-            "GPU wind/terrain parity was not verified"
+            !options.smoke || (options.gpu_verified && options.cloud_verified),
+            "GPU wind/terrain parity or cloud checks were not verified"
         );
         info!(
             "SMOKE completed: {} frames, {} generated patches",

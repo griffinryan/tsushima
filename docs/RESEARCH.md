@@ -127,3 +127,14 @@ Bevy atmosphere rendering first and uses MSAA depth testing at landscape silhoue
 while the expensive volume integration runs at half/quarter resolution. Broad haze
 is included at the cloud/atmosphere horizon to avoid a dark band as sunlight dims.
 Fog density textures drift with the integrated wind displacement.
+
+## Cloud shape and scattering revision
+
+The complete [Real-Time Samurai Cinema research and adaptation](REAL_TIME_SAMURAI_CINEMA.md)
+now includes the HTML presentation’s embedded speaker notes, bonus topics,
+slide references, and an explicit source-versus-adaptation comparison. It supersedes
+the earlier brief cloud summary without changing the historical weather validation.
+Our renderer now combines periodic gradient/cellular noise, filtered erosion,
+and depth-dependent Henyey–Greenstein scattering. The per-view compute pass remains;
+the presentation’s scrolling paraboloid cache and atmosphere LUT architecture are
+not implemented. See [validation](VALIDATION.md) for measured results.

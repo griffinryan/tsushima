@@ -110,6 +110,7 @@ pub fn update(
             && streaming.counts().0 > 100
             && streaming.completed == test.last_completed
             && options.gpu_verified
+            && options.cloud_verified
         {
             test.stable += 1;
         } else {

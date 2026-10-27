@@ -47,7 +47,8 @@ cargo run --release -- --smoke --capture
 cargo run --release -- --benchmark
 ```
 
-`--smoke` exits after 720 frames and requires successful GPU/CPU wind and terrain parity checks. `--capture` saves a frame at frame 600 to `captures/overview.png`. The GPU parity check runs once on normal launches too. `--benchmark` follows a repeatable 15-second traversal sample and logs median, p95, maximum frame time, and peak resident patch count after three seconds of warm-up. Use `--benchmark --duration 60` for a longer optional sample. Do not combine smoke and benchmark for a full performance measurement.
+`--smoke` exits after 720 frames and requires successful GPU/CPU wind and terrain parity checks plus GPU cloud
+density, scattering, and layer-intersection checks. `--capture` saves a frame at frame 600 to `captures/overview.png`. The GPU parity check runs once on normal launches too. `--benchmark` follows a repeatable 15-second traversal sample and logs median, p95, maximum frame time, and peak resident patch count after three seconds of warm-up. Use `--benchmark --duration 60` for a longer optional sample. Do not combine smoke and benchmark for a full performance measurement.
 
 The performance target is 1080p/60 fps on M3 Pro and RTX 3060-class hardware; it is a target until measured on both machines. See `docs/VALIDATION.md` for actual results and remaining checks.
 
@@ -135,6 +136,9 @@ seconds. The capture script records all selected options. `--wind-preset` is
 optional: when supplied it overrides weather-driven wind for the entire run.
 Manual arrow/G/L controls override wind until the next weather selection.
 
+Clouds use procedural billows, filtered erosion, and depth-dependent scattering,
+adapted from [Real-Time Samurai Cinema](docs/REAL_TIME_SAMURAI_CINEMA.md).
+Clear and cloudy skies emphasize rounded cumulus forms; storms retain heavier cover.
 Clouds use a half-resolution volumetric pass by default; `--cloud-quality quarter`
 reduces each image dimension to one quarter. Both use the same density field for
 cloud silhouettes, projected sunlight transmittance, and dynamic environment

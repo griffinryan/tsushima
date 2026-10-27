@@ -7,6 +7,7 @@ use bevy::{
     render::{
         Render, RenderApp, RenderStartup, RenderSystems,
         extract_resource::{ExtractResource, ExtractResourcePlugin},
+        gpu_readback::{Readback, ReadbackComplete},
         render_asset::RenderAssets,
         render_resource::{binding_types::*, *},
         renderer::{RenderContext, RenderDevice, RenderGraph},
@@ -17,6 +18,7 @@ use bevy::{
 #[derive(Resource, Clone, ExtractResource)]
 pub struct WeatherGpu {
     pub noise: Handle<Image>,
+    pub checks: Handle<ShaderBuffer>,
     pub buffer: Handle<ShaderBuffer>,
     pub clouds: Handle<Image>,
     pub shadows: Handle<Image>,
@@ -73,29 +75,54 @@ pub fn setup(
     mut materials: ResMut<Assets<CloudMaterial>>,
 ) {
     let divisor = if state.quarter { 4 } else { 2 };
-    let bytes: Vec<u8> = (0..64u32.pow(3))
-        .map(|i| (crate::terrain::hash(i) >> 24) as u8)
-        .collect();
-    let mut noise = Image::new(
-        Extent3d {
-            width: 64,
-            height: 64,
-            depth_or_array_layers: 64,
+    let noise = crate::cloud_noise::image();
+    let checks = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 40]));
+    commands.spawn(Readback::buffer(checks.clone())).observe(
+        |event: On<ReadbackComplete>,
+         mut commands: Commands,
+         mut options: ResMut<crate::camera::RunOptions>| {
+            if options.cloud_verified {
+                return;
+            }
+            let data: Vec<Vec4> = event.to_shader_type();
+            if data.len() != 40 || data.iter().any(|v| v.w != 1.) {
+                return;
+            }
+            let expected = [
+                Vec2::new(420., 1070.),
+                Vec2::new(0., 370.),
+                Vec2::new(130., 780.),
+                Vec2::new(0., -130.),
+                Vec2::ZERO,
+                Vec2::new(0., 18000.),
+                Vec2::new(0., 280.),
+                Vec2::ZERO,
+            ];
+            for (actual, expected) in data.iter().zip(expected) {
+                assert!(
+                    actual.truncate().truncate().distance(expected) < 0.01,
+                    "cloud slab interval mismatch: {actual:?}"
+                );
+            }
+            for (i, value) in data.iter().enumerate().skip(8) {
+                assert!(value.is_finite(), "non-finite cloud GPU result at {i}");
+                assert!(
+                    (0. ..=0.022).contains(&value.x),
+                    "cloud density out of bounds"
+                );
+                assert!(
+                    (0. ..=1.).contains(&value.y),
+                    "cloud transmittance out of bounds"
+                );
+                assert!(value.z > 0. && value.z < 7., "cloud phase out of bounds");
+            }
+            options.cloud_verified = true;
+            info!("GPU cloud density, transmittance, phase and slab checks verified (40 cases)");
+            commands.entity(event.entity).despawn();
         },
-        TextureDimension::D3,
-        bytes,
-        TextureFormat::R8Unorm,
-        RenderAssetUsages::default(),
     );
-    noise.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
-        address_mode_u: bevy::image::ImageAddressMode::Repeat,
-        address_mode_v: bevy::image::ImageAddressMode::Repeat,
-        address_mode_w: bevy::image::ImageAddressMode::Repeat,
-        mag_filter: bevy::image::ImageFilterMode::Linear,
-        min_filter: bevy::image::ImageFilterMode::Linear,
-        ..default()
-    });
     let gpu = WeatherGpu {
+        checks,
         noise: images.add(noise),
         buffer: buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 9])),
         clouds: texture(&mut images, 1920 / divisor, 1080 / divisor, 1, 1),
@@ -183,6 +210,7 @@ pub fn update(
 struct Pipelines {
     layout: BindGroupLayoutDescriptor,
     clouds: CachedComputePipelineId,
+    validate: CachedComputePipelineId,
     shadows: CachedComputePipelineId,
     specular: CachedComputePipelineId,
     diffuse: CachedComputePipelineId,
@@ -208,6 +236,7 @@ fn init(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCac
                 ),
                 texture_3d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
+                storage_buffer::<Vec<Vec4>>(false),
             ),
         ),
     );
@@ -223,6 +252,7 @@ fn init(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCac
     };
     commands.insert_resource(Pipelines {
         clouds: pipeline("clouds"),
+        validate: pipeline("validate_clouds"),
         shadows: pipeline("shadows"),
         specular: pipeline("specular"),
         diffuse: pipeline("diffuse"),
@@ -251,6 +281,9 @@ fn prepare(
     ) else {
         return;
     };
+    let Some(checks) = buffers.get(&gpu.checks) else {
+        return;
+    };
     let binding = |image: &GpuImage, mip| {
         let view = image.texture.create_view(&TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),
@@ -266,6 +299,7 @@ fn prepare(
                 &view,
                 &noise.texture_view,
                 &noise.sampler,
+                checks.buffer.as_entire_binding(),
             )),
         )
     };
@@ -285,6 +319,7 @@ fn compute(
     pipelines: Res<Pipelines>,
     bindings: Option<Res<Bindings>>,
     cache: Res<PipelineCache>,
+    mut validated: Local<bool>,
 ) {
     let Some(b) = bindings else {
         return;
@@ -300,6 +335,12 @@ fn compute(
     let mut pass = ctx
         .command_encoder()
         .begin_compute_pass(&ComputePassDescriptor::default());
+    if !*validated && let Some(validate) = cache.get_compute_pipeline(pipelines.validate) {
+        pass.set_pipeline(validate);
+        pass.set_bind_group(0, &b.clouds, &[]);
+        pass.dispatch_workgroups(5, 1, 1);
+        *validated = true;
+    }
     pass.set_pipeline(clouds);
     pass.set_bind_group(0, &b.clouds, &[]);
     pass.dispatch_workgroups(b.size.x.div_ceil(8), b.size.y.div_ceil(8), 1);

@@ -1,5 +1,6 @@
 mod camera;
 mod capture;
+mod cloud_noise;
 mod foliage;
 mod impostor;
 mod leaves;
