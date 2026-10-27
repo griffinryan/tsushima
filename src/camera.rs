@@ -31,6 +31,7 @@ pub struct RunOptions {
     pub smoke: bool,
     pub gpu_verified: bool,
     pub benchmark: bool,
+    pub benchmark_seconds: f32,
     pub capture: bool,
     pub frames: u32,
     pub samples: Vec<f32>,
@@ -150,6 +151,7 @@ pub fn setup(mut commands: Commands, mut mediums: ResMut<Assets<ScatteringMedium
     ));
 }
 pub fn controls(
+    visual: Option<Res<crate::capture::VisualTest>>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     mouse: Res<AccumulatedMouseMotion>,
@@ -163,6 +165,9 @@ pub fn controls(
     mut hud: Single<&mut Visibility, With<Hud>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    if visual.is_some() {
+        return;
+    }
     let (transform, explorer) = &mut *camera;
     if keys.just_pressed(KeyCode::Escape) {
         exit.write(AppExit::Success);
@@ -246,10 +251,18 @@ pub fn controls(
         wind.speed = (wind.speed - time.delta_secs() * 1.5).max(0.0);
     }
     if keys.just_pressed(KeyCode::KeyG) {
-        wind.gust = if wind.gust > 0.1 { 0.0 } else { 0.7 };
+        wind.gust = if wind.gust > 0.1 {
+            0.0
+        } else {
+            WindSettings::default().gust
+        };
     }
     if keys.just_pressed(KeyCode::KeyL) {
-        wind.leaf_rate = if wind.leaf_rate > 0.0 { 0.0 } else { 1.0 };
+        wind.leaf_rate = if wind.leaf_rate > 0.0 {
+            0.0
+        } else {
+            WindSettings::default().leaf_rate
+        };
     }
     if keys.just_pressed(KeyCode::KeyV) {
         debug.0 = (debug.0 + 1) % 3;
@@ -353,7 +366,7 @@ pub fn automation(
         camera.1.yaw = y;
         camera.1.pitch = p;
         camera.1.flying = true;
-        if options.frames > 300 {
+        if time.elapsed_secs() > 3.0 {
             options.samples.push(time.delta_secs() * 1000.0);
         }
     }
@@ -364,7 +377,7 @@ pub fn automation(
             .observe(save_to_disk("captures/overview.png"));
     }
     if (options.smoke && options.frames >= 720)
-        || (options.benchmark && time.elapsed_secs() >= 600.0)
+        || (options.benchmark && time.elapsed_secs() >= options.benchmark_seconds)
     {
         if !options.samples.is_empty() {
             options.samples.sort_by(f32::total_cmp);

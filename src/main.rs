@@ -1,4 +1,5 @@
 mod camera;
+mod capture;
 mod foliage;
 mod impostor;
 mod leaves;
@@ -14,68 +15,98 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a ten-minute traversal and report frame-time percentiles\n\nWASD move, RMB look, F fly, 1–3 bookmarks, arrows wind, F1 controls."
+            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n\nWASD move, RMB look, F fly, 1–3 bookmarks, arrows wind, F1 controls."
         );
         return;
     }
-    App::new()
-        .insert_resource(camera::RunOptions {
-            smoke: args.iter().any(|a| a == "--smoke"),
-            benchmark: args.iter().any(|a| a == "--benchmark"),
-            capture: args.iter().any(|a| a == "--capture"),
-            ..default()
-        })
-        .insert_resource(Time::<Fixed>::from_hz(60.0))
-        .init_resource::<wind::WindSettings>()
-        .init_resource::<wind::WindClock>()
-        .init_resource::<world::Streaming>()
-        .init_resource::<camera::DebugView>()
-        .add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "Autumn — a shared wind".into(),
-                        resolution: WindowResolution::new(1920, 1080)
-                            .with_scale_factor_override(1.0),
-                        present_mode: PresentMode::AutoNoVsync,
-                        ..default()
-                    }),
-                    ..default()
-                })
-                .set(AssetPlugin {
-                    file_path: format!("{}/assets", env!("CARGO_MANIFEST_DIR")),
+    let preset = args
+        .iter()
+        .position(|s| s == "--wind-preset")
+        .map(|i| args.get(i + 1).expect("missing wind preset").as_str())
+        .unwrap_or("cinematic");
+    let benchmark_seconds: f32 = if args.iter().any(|s| s == "--benchmark") {
+        let value = args
+            .iter()
+            .position(|s| s == "--duration")
+            .map(|i| {
+                args.get(i + 1)
+                    .expect("missing benchmark duration")
+                    .as_str()
+            })
+            .unwrap_or("15");
+        let seconds: f32 = value.parse().expect("invalid benchmark duration");
+        assert!(
+            seconds.is_finite() && (5.0..=600.0).contains(&seconds),
+            "benchmark duration must be 5–600 seconds"
+        );
+        seconds
+    } else {
+        0.0
+    };
+    let visual = capture::VisualTest::parse(&args);
+    let mut app = App::new();
+    if let Some(visual) = visual {
+        app.insert_resource(visual);
+    }
+    app.insert_resource(camera::RunOptions {
+        smoke: args.iter().any(|a| a == "--smoke"),
+        benchmark: args.iter().any(|a| a == "--benchmark"),
+        benchmark_seconds,
+        capture: args.iter().any(|a| a == "--capture"),
+        ..default()
+    })
+    .insert_resource(Time::<Fixed>::from_hz(60.0))
+    .insert_resource(wind::WindSettings::preset(preset))
+    .init_resource::<wind::WindClock>()
+    .init_resource::<world::Streaming>()
+    .init_resource::<camera::DebugView>()
+    .add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Autumn — a shared wind".into(),
+                    resolution: WindowResolution::new(1920, 1080).with_scale_factor_override(1.0),
+                    present_mode: PresentMode::AutoNoVsync,
                     ..default()
                 }),
+                ..default()
+            })
+            .set(AssetPlugin {
+                file_path: format!("{}/assets", env!("CARGO_MANIFEST_DIR")),
+                ..default()
+            }),
+    )
+    .add_plugins(capture::CapturePlugin)
+    .add_plugins((
+        MaterialPlugin::<foliage::FoliageMaterial>::default(),
+        leaves::LeavesPlugin,
+    ))
+    .add_systems(
+        Startup,
+        (
+            wind::setup,
+            foliage::setup,
+            world::setup,
+            camera::setup,
+            leaves::setup,
         )
-        .add_plugins((
-            MaterialPlugin::<foliage::FoliageMaterial>::default(),
-            leaves::LeavesPlugin,
-        ))
-        .add_systems(
-            Startup,
-            (
-                wind::setup,
-                foliage::setup,
-                world::setup,
-                camera::setup,
-                leaves::setup,
-            )
-                .chain(),
+            .chain(),
+    )
+    .add_systems(
+        Update,
+        (
+            camera::controls,
+            camera::automation,
+            capture::update,
+            wind::update,
+            leaves::emitters,
+            world::stream,
+            camera::hud,
+            camera::debug_view,
         )
-        .add_systems(
-            Update,
-            (
-                camera::controls,
-                camera::automation,
-                wind::update,
-                leaves::emitters,
-                world::stream,
-                camera::hud,
-                camera::debug_view,
-            )
-                .chain(),
-        )
-        .run();
+            .chain(),
+    )
+    .run();
 }
 
 #[cfg(test)]
@@ -129,6 +160,7 @@ mod scene_tests {
             )
                 .chain(),
         );
+        app.add_systems(PostUpdate, bevy::camera::visibility::calculate_bounds);
         // Exercise the real camera/control setup, excluding only GPU execution and gizmo drawing.
         app.finish();
         app.cleanup();
@@ -155,6 +187,17 @@ mod scene_tests {
                 let (resident, pending) = state.counts();
                 assert!(resident < 600, "resident patches must remain bounded");
                 assert!(pending <= 8, "generation task budget exceeded");
+                let world = app.world_mut();
+                let mut query = world.query::<(&Name, &bevy::camera::primitives::Aabb)>();
+                for (name, bounds) in query.iter(world) {
+                    if name.as_str() == "Grass patch" {
+                        assert!(
+                            bounds.half_extents.x >= 12.0 && bounds.half_extents.y >= 11.0,
+                            "template bounds replaced shader-deformed patch bounds"
+                        );
+                    }
+                }
+
                 if resident > 100 && pending == 0 {
                     break;
                 }

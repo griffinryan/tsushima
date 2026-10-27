@@ -5,7 +5,10 @@ use crate::{
     wind::WindBuffer,
 };
 use bevy::{
-    camera::{primitives::Aabb, visibility::VisibilityRange},
+    camera::{
+        primitives::Aabb,
+        visibility::{NoAutoAabb, VisibilityRange},
+    },
     light::NotShadowCaster,
     prelude::*,
     render::storage::ShaderBuffer,
@@ -93,6 +96,7 @@ pub fn setup(
                 }),
                 transform,
                 bounds,
+                NoAutoAabb,
                 VisibilityRange {
                     start_margin,
                     end_margin,
@@ -106,6 +110,7 @@ pub fn setup(
             MeshMaterial3d(assets.bark.clone()),
             transform,
             bounds,
+            NoAutoAabb,
             VisibilityRange {
                 start_margin: 0.0..0.0,
                 end_margin: 330.0..390.0,
@@ -131,7 +136,15 @@ pub fn stream(
     let mut desired = HashSet::new();
     for (size, radius, is_grass) in [
         (TILE, 240.0, false),
-        (PATCH, if state.quality == 0 { 160.0 } else { 112.0 }, true),
+        (
+            PATCH,
+            if state.quality == 0 {
+                foliage::GRASS_RANGE[1]
+            } else {
+                112.0
+            },
+            true,
+        ),
     ] {
         let c = (pos / size).floor().as_ivec2();
         let r = (radius / size).ceil() as i32;
@@ -228,6 +241,7 @@ pub fn stream(
                         Mesh3d(assets.grass_meshes[0].clone()),
                         MeshMaterial3d(mat),
                         Transform::from_xyz(x as f32 * PATCH, 0.0, z as f32 * PATCH),
+                        NoAutoAabb,
                         Aabb::from_min_max(
                             Vec3::new(-4.0, y - 10.0, -4.0),
                             Vec3::new(PATCH + 4.0, y + 12.0, PATCH + 4.0),
@@ -243,9 +257,9 @@ pub fn stream(
     for (k, resident) in &mut state.loaded {
         if matches!(k, Key::Grass(..)) {
             let distance = key_center(*k).distance(pos) - PATCH * 0.71;
-            let lod = if distance < 40.0 {
+            let lod = if distance < foliage::GRASS_FADES[1] {
                 0
-            } else if distance < 85.0 {
+            } else if distance < foliage::GRASS_FADES[3] {
                 1
             } else {
                 2

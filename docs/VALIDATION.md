@@ -1,40 +1,96 @@
 # Validation status
 
-Validated in the restricted macOS workspace on 2026-10-26, using Rust 1.98.1 and cached Bevy 0.19.1. Host hardware reports Apple M3 Pro (18 GPU cores), 18 GB memory.
+## Environment and automated checks
 
-## Completed
+Validated on 2026-10-26/27 with Rust 1.98.1, Bevy 0.19.1, macOS 27.0.1,
+Apple M3 Pro (18 GPU cores), 18 GB memory, and the Metal backend.
 
-- Native development build.
-- Ten Rust tests: finite/deterministic sampling; shared terrain edges; grass root placement; tree bounds; nonempty impostor alpha silhouettes; calm wind; continuous wind; tile coordinates; the complete CPU scene/control setup with asynchronous streaming and asset reclamation across four teleports; and leaf compute binding access/offset validation against the production layout.
-- Four offline Naga shader composition/validation tests against the actual Bevy 0.19.1 shader sources: forward vegetation, shadow vegetation, depth/normal vegetation, and leaf compute.
-- Clippy with warnings denied and rustfmt checking.
+- 14 Rust tests and four Naga shader composition tests pass.
+- Clippy passes with warnings denied; formatting and diff whitespace checks pass.
+- Release build succeeds.
+- Real GPU runs verify wind/terrain parity at six positions/times/directions
+  covering calm, cinematic, and strong presets.
+- The scene streaming test runs Bevy's actual automatic bounds calculation
+  through four teleports and checks that shader-deformed grass retains its
+  conservative bounds. Grass/tree entities use `NoAutoAabb`; otherwise Bevy
+  replaces their bounds with undeformed mesh/template bounds.
+- Grass LOD prefixes are deterministic and uniformly cover all 512 placement
+  cells. Tree tests check matching branch attachment metadata in wood and canopy.
+- Shader tests cover forward, depth/normal, shadow and leaf compute.
 
-The shader suite requires the downloaded Bevy crate sources under Cargo's registry cache. It resolves `CARGO_HOME`, falling back to the user's home directory.
+GPU access works when the native executable is launched outside the restricted
+sandbox. Earlier “Unable to find a GPU” results described the sandbox, not a
+hardware or renderer limitation.
 
-The leaf layout regression test reproduced the reported pipeline mismatch before the fix. Bindings 0 and 2 now use `storage_buffer_read_only(false)`; binding 1 retains `storage_buffer(false)`. All three disable dynamic offsets to match dispatch. Offline shader compilation alone does not validate this Rust/WGSL binding contract.
+## Visual evidence
 
-## Blocked by this execution environment
+Generated files are ignored by Git under `captures/`:
 
-Both default-backend and explicit `WGPU_BACKEND=metal` smoke launches stop during Bevy renderer initialization with:
+| Run | Evidence |
+| --- | --- |
+| `baseline/` | Original foliage, three eight-second/30 fps clips |
+| `cinematic-v1/` | First denser/stronger iteration; exposed an existing culling defect |
+| `cinematic-final/` | Three matched views after preserving procedural bounds |
+| `verified/` and `verified-repeat/` | Fixed-lighting-noise meadow captures; 30/30 repeated PNGs byte-identical |
+| `verified-calm/` | One-second calm motion check |
+| `strong-check/` | Four-second strong-wind grove sequence |
+| `cinematic-final/meadow-before-after.png` | Baseline left, corrected cinematic default right |
 
-```text
-Unable to find a GPU! Make sure you have installed required drivers!
-```
+The baseline harness was recorded before changing wind or foliage. It used the
+original 3.2 m/s wind defaults; the final cinematic preset uses 5.5 m/s. Cameras,
+simulation sample times, lighting, world seed, and resolution match. This is an
+art-direction comparison, not an isolated density-only experiment.
 
-The sandbox does not expose a graphics adapter. No scene screenshot, GPU execution result, visual approval, or measured frame-rate claim is available. The compute shaders compile offline, but actual device pipeline validation and GPU/CPU readback parity still need a graphics-enabled run.
+The corrected meadow removes the sharp missing-patch edges and fills the
+foreground. Grove sequences show rolling grass motion and changing canopy
+silhouettes. Tree trunk, branch and leaf responses use distinct scales; falling
+leaves originate in the deformed canopy. The far landscape still uses coarse
+terrain and crossed tree impostors, so this is not a claim of visual parity with
+Ghost of Tsushima.
 
-## Hardware acceptance still required
+Capture completion waits for every PNG to be written. Logs include GPU/OS
+information, camera and completion status; the script records settings, revision,
+source hashes and tracked diff, and makes MP4s/contact sheets. Reproducibility
+means fixed input/time on the same backend, not cross-vendor image identity.
+The first repeat check exposed contact-shadow noise driven by Bevy's rendered
+frame count. Capture mode now fixes only the global lighting-noise seed; it
+preserves the engine frame counter for culling/change tracking. A layout test
+checks the pinned Bevy uniform offset. After this fix, all 30 repeated frames
+matched byte-for-byte. The calm foreground grass crop is identical between the
+first and last frame (SSIM 1.0); detached leaves still fall under gravity. Earlier
+eight-second clips retain normal temporal grain.
 
-Run `cargo run --release -- --smoke --capture` on macOS/Metal and Windows/Vulkan; test DX12 separately as a fallback. Expect a clean exit, a GPU parity success log, and `captures/overview.png`.
+## Performance
 
-Then inspect the three viewpoints while changing wind direction and speed. Check rooted grass, coherent gusts, moving shadows, fading grass density, canopy/impostor transitions, occasional canopy-origin leaves, and terrain-aligned settling. Check calm wind, pause/resume, camera movement, and screenshots.
+Capture timings are intentionally excluded: screenshot readback, PNG encoding
+and waiting make those frame times unsuitable for performance claims. The
+uncaptured 15-second traversal is a quick performance sample. The earlier long
+run was stopped at the user’s request and produced no final percentile report.
+Longer benchmarks are opt-in through `--duration`; short results do not certify
+performance across the entire world.
 
-Run `cargo run --release -- --benchmark` on both reference machines. The ten-minute route reports frame-time percentiles and peak patch count. Targets are median ≤16.7 ms and p95 <20 ms at a 1920 × 1080 render resolution. Inspect maximum frame time and streaming behavior separately. These targets are not yet certified.
+The 15-second uncaptured Metal sample, excluding the first three seconds:
 
-## Current implementation boundaries
+| Metric | Result |
+| --- | --- |
+| Median | 24.39 ms (about 41 fps) |
+| p95 | 35.87 ms |
+| Maximum | 44.31 ms |
+| Peak resident patches | 443 |
 
-- Terrain detail and grass are streamed. The modest tree placement list and shared tree assets remain resident; visibility ranges and frustum culling select their rendered detail.
-- Tree impostors use two crossed orthographic views, not a full view-dependent atlas. They are intended for distant silhouettes.
-- Grass uses CPU-generated static blade buffers, GPU deformation, and patch-level culling. Indirect GPU culling is not required for this first finite world.
-- Shadows use matching deformation in all passes. MSAA is the baseline; motion-vector/TAA support is not enabled.
-- Quality controls currently adjust grass range. Dynamic resolution and automatic quality selection are not implemented.
+See `captures/quick-benchmark.log`. This cinematic default **does not meet the
+60 fps target** on this sample. The extra foliage and corrected visibility cost
+more than the original sparse scene; F2 remains available, but reduced-mode
+performance was not measured here.
+
+The target remains 1080p/60 fps (median ≤16.7 ms, p95 <20 ms). Cinematic quality is
+the selected default; reduced grass draw distance remains available with F2.
+Windows/Vulkan and DX12 hardware performance has not been measured in this session.
+
+## Remaining limitations
+
+The implementation retains CPU-generated blade buffers and patch culling rather
+than GPU-generated indirect grass. Procedural seed heads are simple geometric
+silhouettes, not authored pampas tufts. Very distant fields use the existing
+terrain material. Full fluid simulation, character displacement, TAA motion
+vectors and a multi-view tree impostor atlas remain outside this change.

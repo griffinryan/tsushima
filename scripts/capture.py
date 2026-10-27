@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Build, capture deterministic views, and produce reviewable videos/contact sheets."""
+import argparse
+import datetime
+import json
+import hashlib
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+
+def run(args, **kwargs):
+    return subprocess.run([str(a) for a in args], check=True, cwd=ROOT, **kwargs)
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--output", type=Path, default=ROOT / "captures" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    p.add_argument("--view", choices=["all", "meadow", "grove", "vista"], default="all")
+    p.add_argument("--wind-preset", choices=["calm", "cinematic", "strong"], default="cinematic")
+    p.add_argument("--duration", type=float, default=8)
+    p.add_argument("--capture-fps", type=int, default=30)
+    p.add_argument("--no-build", action="store_true")
+    a = p.parse_args()
+    if not 0 < a.duration <= 120 or a.capture_fps not in (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60):
+        p.error("duration must be (0,120]; fps must divide 60")
+    if not shutil.which("ffmpeg"):
+        p.error("ffmpeg is required for videos and contact sheets")
+    output = a.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    if not a.no_build:
+        run(["cargo", "build", "--release", "--offline"])
+    metadata = dict(vars(a), output=str(output), width=1920, height=1080, simulation_hz=60)
+    metadata["binary_sha256"] = hashlib.sha256((ROOT / "target/release/tsushima").read_bytes()).hexdigest()
+    metadata["revision"] = run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    metadata["worktree"] = run(["git", "status", "--short"], capture_output=True, text=True).stdout
+    metadata["sources"] = {
+        str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for folder in ("src", "assets/shaders")
+        for path in sorted((ROOT / folder).glob("*")) if path.is_file()
+    }
+    (output / "source.diff").write_text(run(["git", "diff"], capture_output=True, text=True).stdout)
+    (output / "metadata.json").write_text(json.dumps(metadata, indent=2))
+    for view in (["meadow", "grove", "vista"] if a.view == "all" else [a.view]):
+        frames = output / view
+        frames.mkdir()
+        with (output / f"{view}.log").open("w") as log:
+            run([ROOT / "target/release/tsushima", "--visual-test", "--view", view,
+                 "--wind-preset", a.wind_preset, "--output", frames,
+                 "--duration", a.duration, "--capture-fps", a.capture_fps],
+                stdout=log, stderr=subprocess.STDOUT, timeout=max(240, a.duration * a.capture_fps * 3))
+        log_text = (output / f"{view}.log").read_text()
+        if "VISUAL complete:" not in log_text or " ERROR " in log_text:
+            raise RuntimeError(f"renderer validation failed: inspect {view}.log")
+        count = max(1, int(a.duration * a.capture_fps + .5))
+        if any(not (frames / f"{i:06}.png").is_file() for i in range(count)):
+            raise RuntimeError(f"incomplete capture: inspect {output / (view + '.log')}")
+        run(["ffmpeg", "-v", "error", "-framerate", a.capture_fps, "-i", frames / "%06d.png",
+             "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", output / f"{view}.mp4"])
+        stride = max(1, count // 6)
+        run(["ffmpeg", "-v", "error", "-i", frames / "%06d.png", "-vf",
+             f"select=not(mod(n\\,{stride})),scale=640:-1,tile=3x2", "-frames:v", "1",
+             output / f"{view}-contact.png"])
+        print(f"Captured {view}: {output / (view + '.mp4')}", flush=True)
+    print(output)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (subprocess.SubprocessError, OSError, RuntimeError) as error:
+        print(f"Capture failed: {error}", file=sys.stderr)
+        sys.exit(1)

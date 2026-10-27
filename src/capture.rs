@@ -1,0 +1,205 @@
+//! Deterministic simulation with one screenshot in flight; disk completion is the fence.
+use crate::{
+    camera::{Explorer, RunOptions, bookmark},
+    wind::WindClock,
+    world::Streaming,
+};
+use bevy::{
+    prelude::*,
+    render::view::screenshot::{Screenshot, ScreenshotCaptured},
+};
+use std::{path::PathBuf, time::Instant};
+
+#[derive(Resource)]
+pub struct VisualTest {
+    pub view: usize,
+    pub output: PathBuf,
+    pub fps: u32,
+    pub total: u32,
+    pub dt: f32,
+    frame: u32,
+    step: u32,
+    stable: u32,
+    last_completed: u64,
+    waiting: bool,
+    started: bool,
+    deadline: Instant,
+}
+impl VisualTest {
+    pub fn parse(args: &[String]) -> Option<Self> {
+        if !args.iter().any(|s| s == "--visual-test") {
+            return None;
+        }
+        let value = |key: &str, default: &str| -> String {
+            args.iter()
+                .position(|s| s == key)
+                .map(|i| args.get(i + 1).expect("missing argument").clone())
+                .unwrap_or(default.into())
+        };
+        assert!(
+            !args
+                .iter()
+                .any(|s| s == "--benchmark" || s == "--smoke" || s == "--capture"),
+            "visual-test is a separate run mode"
+        );
+        let view = match value("--view", "meadow").as_str() {
+            "meadow" => 0,
+            "grove" => 1,
+            "vista" => 2,
+            _ => panic!("unknown view"),
+        };
+        let fps: u32 = value("--capture-fps", "30")
+            .parse()
+            .expect("invalid capture fps");
+        assert!(
+            fps > 0 && fps <= 60 && 60 % fps == 0,
+            "capture fps must divide 60"
+        );
+        let duration: f32 = value("--duration", "8").parse().expect("invalid duration");
+        assert!(duration.is_finite() && duration > 0.0 && duration <= 120.0);
+        let output = PathBuf::from(value("--output", "captures/visual"));
+        std::fs::create_dir_all(&output).expect("create capture directory");
+        assert!(
+            std::fs::read_dir(&output)
+                .expect("read capture directory")
+                .next()
+                .is_none(),
+            "capture output directory must be empty"
+        );
+        Some(Self {
+            view,
+            output,
+            fps,
+            total: (duration * fps as f32).round().max(1.0) as u32,
+            dt: 0.0,
+            frame: 0,
+            step: 0,
+            stable: 0,
+            last_completed: 0,
+            waiting: false,
+            started: false,
+            deadline: Instant::now(),
+        })
+    }
+}
+pub fn update(
+    test: Option<ResMut<VisualTest>>,
+    options: Res<RunOptions>,
+    streaming: Res<Streaming>,
+    mut clock: ResMut<WindClock>,
+    mut camera: Single<(&mut Transform, &mut Explorer)>,
+    mut ui: Query<&mut Visibility, With<Node>>,
+    mut commands: Commands,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(mut test) = test else { return };
+    test.dt = 0.0;
+    *camera.0 = bookmark(test.view);
+    camera.1.flying = true;
+    for mut visibility in &mut ui {
+        *visibility = Visibility::Hidden;
+    }
+    assert!(
+        test.deadline.elapsed().as_secs() < 180,
+        "visual capture stalled"
+    );
+    if !test.started {
+        clock.seconds = 0.0;
+        if streaming.counts().1 == 0
+            && streaming.counts().0 > 100
+            && streaming.completed == test.last_completed
+            && options.gpu_verified
+        {
+            test.stable += 1;
+        } else {
+            test.stable = 0;
+        }
+        test.last_completed = streaming.completed;
+        if test.stable < 90 {
+            return;
+        }
+        test.started = true;
+        info!(
+            "VISUAL ready: view={} camera={:?} frames={} fps={}",
+            test.view, camera.0.translation, test.total, test.fps
+        );
+    }
+    if test.waiting {
+        return;
+    }
+    if test.frame == test.total {
+        info!("VISUAL complete: {} frames", test.frame);
+        exit.write(AppExit::Success);
+        return;
+    }
+    test.dt = 1.0 / 60.0;
+    test.step += 1;
+    if test.step < 60 / test.fps {
+        return;
+    }
+    test.step = 0;
+    test.waiting = true;
+    let path = test.output.join(format!("{:06}.png", test.frame));
+    commands.spawn(Screenshot::primary_window()).observe(
+        move |event: On<ScreenshotCaptured>, mut state: ResMut<VisualTest>| {
+            event
+                .image
+                .clone()
+                .try_into_dynamic()
+                .expect("screenshot conversion")
+                .to_rgb8()
+                .save(&path)
+                .expect("screenshot write failed");
+            state.frame += 1;
+            state.waiting = false;
+            state.deadline = Instant::now();
+        },
+    );
+}
+
+/// Freeze stochastic lighting only in visual-test runs. Keep the engine's frame
+/// counter intact: GPU culling and extraction use it for change tracking.
+pub struct CapturePlugin;
+impl Plugin for CapturePlugin {
+    fn build(&self, app: &mut App) {
+        use bevy::render::{Render, RenderApp, RenderSystems};
+        if !app.world().contains_resource::<VisualTest>() {
+            return;
+        }
+        app.sub_app_mut(RenderApp).add_systems(
+            Render,
+            freeze_lighting_noise
+                .after(RenderSystems::PrepareResources)
+                .before(RenderSystems::PrepareBindGroups),
+        );
+    }
+}
+fn freeze_lighting_noise(
+    globals: Res<bevy::render::globals::GlobalsBuffer>,
+    queue: Res<bevy::render::renderer::RenderQueue>,
+) {
+    if let Some(buffer) = globals.buffer.buffer() {
+        // Pinned Bevy 0.19.1 GlobalsUniform: time:f32, delta:f32, frame_count:u32.
+        // The layout regression below guards this offset against dependency updates.
+        queue.write_buffer(buffer, 8, &0u32.to_le_bytes());
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn capture_seed_offset_matches_bevy_globals_layout() {
+        use bevy::{
+            reflect::structs::Struct,
+            render::{globals::GlobalsUniform, render_resource::encase},
+        };
+        let mut globals = GlobalsUniform::default();
+        *globals
+            .field_mut("frame_count")
+            .unwrap()
+            .try_downcast_mut::<u32>()
+            .unwrap() = 0x12345678;
+        let mut encoded = encase::UniformBuffer::new(Vec::<u8>::new());
+        encoded.write(&globals).unwrap();
+        assert_eq!(&encoded.into_inner()[8..12], &0x12345678u32.to_le_bytes());
+    }
+}

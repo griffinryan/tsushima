@@ -31,3 +31,35 @@ Research performed on 2026-10-26. These references inform an original environmen
 - Two geometric canopy LODs crossfade into crossed impostors baked at startup from the original procedural meshes. View-dependent impostor atlases could improve distant silhouettes further.
 - Fixed late-afternoon lighting and forward MSAA; no TAA motion-vector approximation for animated foliage.
 - GPU blade data, reusable templates, and ordinary Bevy draws rather than an indirect GPU-culling pipeline. Frustum culling works at conservative patch bounds.
+
+## Foliage revision: evidence and implementation
+
+The original release was captured on the M3 Pro with Metal outside the restricted
+sandbox. GPU parity and the 720-frame smoke run passed. The image showed exposed
+ground between individual foreground blades and rapidly thinning middle-distance
+coverage. A still image cannot establish animation quality.
+
+The 55-page [Eric Wohllaib slide deck](https://archive.thedatadungeon.com/ghost_of_tsushima_2020/documents/gdc_2021/gdc_2021_procedural_grass_in_got.pdf)
+was downloaded and its text extracted with macOS PDFKit after the browser rejected
+its size. Slides 11–14 describe placement, culling, clump facing/color, and blade
+parameters. Slides 24–30 show geometry LOD and cubic Bézier construction with
+derivative-based normals. Slides 33–37 cover rounded normals, glancing-angle
+adjustment, and clump-normal specular filtering. Some slides contain placeholders
+for animated examples; extracted text alone does not establish their precise
+implementation. GDC Vault redirected to maintenance and the separate wind slide
+deck returned HTTP 403.
+
+[Vainio's primary-source article](https://blog.playstation.com/2021/01/12/how-stunning-visual-effects-bring-ghost-of-tsushima-to-life/)
+explicitly describes a broad scrolling gust noise shared with trees, a second
+detail layer for grass, independently controlled trunk/branch joints, and leaf
+surface noise. It also distinguishes procedural grass from modeled pampas assets.
+Those are the strongest directly accessible references for coherent motion.
+
+[AMD's procedural grass article](https://gpuopen.com/learn/mesh_shaders/mesh_shaders-procedural_grass_rendering/)
+provides supporting geometry/coverage techniques, including fractional density
+and geometry compensation. It is not evidence that Tsushima uses AMD's backend.
+
+The intended adaptation retains ordinary Bevy vertex shaders, patch streaming,
+and forward PBR. The goal is cinematic, coherent wind and denser coverage; it is
+not a reproduction of Sucker Punch's proprietary renderer. Paired deterministic
+captures, rather than a successful build alone, are the visual acceptance evidence.
