@@ -30,8 +30,30 @@ pub struct Vegetation {
     #[texture(107)]
     #[sampler(108)]
     pub cloud_shadows: Handle<Image>,
+    #[storage(109, read_only)]
+    pub sky_visibility: Handle<ShaderBuffer>,
+    #[storage(112, read_only)]
+    pub sky_irradiance: Handle<ShaderBuffer>,
 }
 impl MaterialExtension for Vegetation {
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialExtensionPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        key: bevy::pbr::MaterialExtensionKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        if key
+            .mesh_key
+            .contains(bevy::pbr::MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
+        {
+            descriptor
+                .vertex
+                .shader_defs
+                .push("FOLIAGE_SHADOW_PASS".into());
+        }
+        Ok(())
+    }
+
     fn fragment_shader() -> ShaderRef {
         "shaders/weather_surface.wgsl".into()
     }
@@ -76,6 +98,8 @@ pub fn material(
         extension: Vegetation {
             weather: weather.buffer.clone(),
             cloud_shadows: weather.shadows.clone(),
+            sky_visibility: weather.visibility.clone(),
+            sky_irradiance: weather.irradiance.clone(),
             wind,
             instances,
             settings: Vec4::new(kind, lod, 0.0, 0.0),
@@ -103,11 +127,12 @@ pub fn setup(
     let mut tree_meshes = Vec::new();
     let mut trunk_meshes = Vec::new();
     let mut impostor_materials = Vec::new();
-    for variant in 0..6 {
+    for variant in 0..8 {
         let (trunk, near) = tree(variant, 0);
-        let (impostor, image) = crate::impostor::bake(&trunk, &near);
+        let (impostor, image, normals) = crate::impostor::bake(&trunk, &near);
         let mut mat = material(&weather, wind.0.clone(), dummy.clone(), 1.0, 2.0);
         mat.base.base_color_texture = Some(images.add(image));
+        mat.base.normal_map_texture = Some(images.add(normals));
         mat.base.alpha_mode = AlphaMode::Mask(0.4);
         impostor_materials.push(materials.add(mat));
         trunk_meshes.push(meshes.add(trunk));
@@ -163,7 +188,14 @@ pub fn grass_data(x: i32, z: i32) -> Vec<Vec4> {
         let wx = x as f32 * PATCH + rx;
         let wz = z as f32 * PATCH + rz;
         let clump = crate::wind::noise(Vec2::new(wx, wz) * 0.18);
-        let h = 0.65 + random(seed, i * 5 + 2) * 0.55 + clump * 0.25;
+        let path_clear = (wx - 300.).abs() < 120.
+            && (wz + 250.).abs() < 120.
+            && (wx - woodland_path(wz)).abs() < 2.;
+        let h = if path_clear {
+            0.
+        } else {
+            0.65 + random(seed, i * 5 + 2) * 0.55 + clump * 0.25
+        };
         let angle = clump * 4.0 + random(seed, i * 5 + 3) * 1.8;
         let tint = terrain::meadow_color(wx, wz) * 1.65;
         data.extend([
@@ -255,9 +287,12 @@ fn tree(variant: u32, lod: usize) -> (Mesh, Mesh) {
     let seed = terrain::hash(variant + 872);
     let mut wood = Geometry::default();
     let mut leaves = Geometry::default();
-    let trunk_top = Vec3::new(0.6, 7.0, 0.3);
+    let tall = if variant >= 6 { 1.9 } else { 1.0 };
+    let trunk_top = Vec3::new(0.6, 7.0 * tall, 0.3);
     branch(&mut wood, Vec3::ZERO, trunk_top, 0.42, 0.10, 0.0);
-    let palette = if variant == 0 {
+    let palette = if variant >= 6 {
+        Vec4::new(0.11, 0.28, 0.055, 1.0)
+    } else if variant == 0 {
         Vec4::new(0.56, 0.065, 0.025, 1.0)
     } else if variant == 1 {
         Vec4::new(0.28, 0.34, 0.045, 1.0)
@@ -266,11 +301,11 @@ fn tree(variant: u32, lod: usize) -> (Mesh, Mesh) {
     };
     for b in 0..12u32 {
         let angle = b as f32 * 2.399 + variant as f32;
-        let start = Vec3::new(0.25, 3.0 + b as f32 * 0.30, 0.1);
+        let start = Vec3::new(0.25, (3.0 + b as f32 * 0.30) * tall, 0.1);
         let end = Vec3::new(
-            angle.cos() * 3.6,
-            6.0 + random(seed, b) * 3.8,
-            angle.sin() * 3.6,
+            angle.cos() * 3.6 * tall.sqrt(),
+            (6.0 + random(seed, b) * 3.8) * tall,
+            angle.sin() * 3.6 * tall.sqrt(),
         );
         branch(&mut wood, start, end, 0.15, 0.025, b as f32 + 1.0);
         let count = [150, 44, 9][lod];
@@ -355,15 +390,41 @@ pub fn tree_placements() -> Vec<TreePlacement> {
             }
         }
     }
+    trees.retain(|t| (t.position.x - 300.).abs() > 120. || (t.position.z + 250.).abs() > 120.);
+    for z in 0..14 {
+        for x in 0..14 {
+            let seed = terrain::tile_seed(x + 100, z + 100);
+            let wx = 188. + x as f32 * 17. + random(seed, 1) * 9.;
+            let wz = -362. + z as f32 * 17. + random(seed, 2) * 9.;
+            let delta = Vec2::new(wx - 300., wz + 250.);
+            if delta.length() < 14. || (wx - woodland_path(wz)).abs() < 4. {
+                continue;
+            }
+            trees.push(TreePlacement {
+                position: Vec3::new(wx, terrain::height(wx, wz), wz),
+                scale: 0.90 + random(seed, 3) * 0.30,
+                rotation: random(seed, 4) * std::f32::consts::TAU,
+                variant: if random(seed, 5) < 0.85 {
+                    6 + (seed % 2) as usize
+                } else {
+                    1
+                },
+            });
+        }
+    }
     trees
 }
+pub fn woodland_path(z: f32) -> f32 {
+    300. + ((z + 250.) * 0.035).sin() * 12.
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn impostors_have_a_nonempty_cutout_silhouette() {
         let (wood, canopy) = tree(0, 0);
-        let (_, image) = crate::impostor::bake(&wood, &canopy);
+        let (_, image, _) = crate::impostor::bake(&wood, &canopy);
         let data = image.data.unwrap();
         let visible = data.as_chunks::<4>().0.iter().filter(|p| p[3] != 0).count();
         let ratio = visible as f32 / (data.len() / 4) as f32;

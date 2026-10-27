@@ -71,6 +71,8 @@ pub fn setup(
         extension: crate::weather::Surface {
             weather: weather.buffer.clone(),
             cloud_shadows: weather.shadows.clone(),
+            sky_visibility: weather.visibility.clone(),
+            sky_irradiance: weather.irradiance.clone(),
         },
     });
     commands.spawn((
@@ -83,18 +85,19 @@ pub fn setup(
         ))),
         MeshMaterial3d(terrain.clone()),
     ));
-    commands.insert_resource(TerrainMaterial(terrain));
+    commands.insert_resource(TerrainMaterial(terrain.clone()));
     let placements = foliage::tree_placements();
     for t in &placements {
         let transform = Transform::from_translation(t.position)
             .with_scale(Vec3::splat(t.scale))
             .with_rotation(Quat::from_rotation_y(t.rotation));
-        let bounds = Aabb::from_min_max(Vec3::new(-14.0, -1.0, -14.0), Vec3::new(14.0, 18.0, 14.0));
+        let bounds = Aabb::from_min_max(Vec3::new(-14.0, -1.0, -14.0), Vec3::new(14.0, 28.0, 14.0));
         for lod in 0..3 {
             let start_margin = [0.0..0.0, 115.0..145.0, 330.0..390.0][lod].clone();
             let end_margin = [115.0..145.0, 330.0..390.0, 2900.0..3100.0][lod].clone();
             commands.spawn((
                 Name::new("Autumn canopy"),
+                NotShadowCaster,
                 Mesh3d(assets.tree_meshes[t.variant][lod].clone()),
                 MeshMaterial3d(if lod == 2 {
                     assets.impostor_materials[t.variant].clone()
@@ -112,6 +115,15 @@ pub fn setup(
             ));
         }
         commands.spawn((
+            Name::new("Stable canopy shadow proxy"),
+            Mesh3d(assets.tree_meshes[t.variant][1].clone()),
+            MeshMaterial3d(assets.canopy.clone()),
+            transform,
+            bounds,
+            NoAutoAabb,
+            bevy::camera::visibility::RenderLayers::layer(1),
+        ));
+        commands.spawn((
             Name::new("Tree branches"),
             Mesh3d(assets.trunk_meshes[t.variant].clone()),
             MeshMaterial3d(assets.bark.clone()),
@@ -123,6 +135,41 @@ pub fn setup(
                 end_margin: 330.0..390.0,
                 use_aabb: false,
             },
+        ));
+    }
+    for (x, z, scale) in [
+        (315., -269., Vec3::new(8., 12., 6.)),
+        (311., -272., Vec3::new(5., 6., 7.)),
+        (292., -243., Vec3::new(2.5, 1.5, 2.)),
+    ] {
+        let mut rock = Sphere::new(1.).mesh().ico(3).unwrap();
+        let mut colors = Vec::new();
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+            rock.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+        {
+            for point in points {
+                let p = Vec3::from(*point);
+                let strata = (p.y * 17. + p.x * 3.).sin() * 0.5 + 0.5;
+                let shape = 1. + 0.12 * (p.x * 5. + p.z * 7.).sin() + 0.08 * (p.y * 8.).cos();
+                *point = (p * shape).to_array();
+                colors.push(
+                    Vec4::new(
+                        0.20 + strata * 0.09,
+                        0.19 + strata * 0.07,
+                        0.15 + strata * 0.05,
+                        1.,
+                    )
+                    .to_array(),
+                );
+            }
+        }
+        rock.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        rock.compute_smooth_normals();
+        commands.spawn((
+            Name::new("Woodland rock receiver"),
+            Mesh3d(meshes.add(rock)),
+            MeshMaterial3d(terrain.clone()),
+            Transform::from_xyz(x, terrain::height(x, z) + scale.y * 0.35, z).with_scale(scale),
         ));
     }
     commands.insert_resource(Trees(placements));
@@ -279,7 +326,7 @@ pub fn stream(
                     .insert(Mesh3d(assets.grass_meshes[lod].clone()));
                 resident.lod = lod;
             }
-            if distance > 48.0 {
+            if distance > 52.0 {
                 commands.entity(resident.entity).insert(NotShadowCaster);
             } else {
                 commands.entity(resident.entity).remove::<NotShadowCaster>();

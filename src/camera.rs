@@ -28,6 +28,7 @@ pub struct Hud;
 pub struct DebugView(pub u8);
 #[derive(Resource, Default)]
 pub struct RunOptions {
+    pub initial_view: usize,
     pub smoke: bool,
     pub gpu_verified: bool,
     pub cloud_verified: bool,
@@ -47,6 +48,12 @@ pub fn bookmark(index: usize) -> Transform {
             2.2,
             Vec3::new(18.0, terrain::height(18.0, -22.0) + 6.0, -22.0),
         ),
+        3 => (
+            300.,
+            -222.,
+            2.2,
+            Vec3::new(300., terrain::height(300., -270.) + 8., -270.),
+        ),
         2 => (-140.0, 160.0, 48.0, Vec3::new(0.0, 4.0, -100.0)),
         _ => (
             -12.0,
@@ -57,11 +64,15 @@ pub fn bookmark(index: usize) -> Transform {
     };
     Transform::from_xyz(x, terrain::height(x, z) + y, z).looking_at(target, Vec3::Y)
 }
-pub fn setup(mut commands: Commands, mut mediums: ResMut<Assets<ScatteringMedium>>) {
+pub fn setup(
+    mut commands: Commands,
+    mut mediums: ResMut<Assets<ScatteringMedium>>,
+    options: Res<RunOptions>,
+) {
     commands.spawn(Atmosphere::earth(
         mediums.add(ScatteringMedium::earth(128, 128)),
     ));
-    let transform = bookmark(0);
+    let transform = bookmark(options.initial_view);
     let (yaw, pitch, _) = transform.rotation.to_euler(EulerRot::YXZ);
     commands.spawn((
         Name::new("Explorer"),
@@ -78,6 +89,7 @@ pub fn setup(mut commands: Commands, mut mediums: ResMut<Assets<ScatteringMedium
             ..default()
         }),
         Msaa::Sample4,
+        bevy::light::ShadowFilteringMethod::Gaussian,
         Hdr,
         ContactShadows {
             linear_steps: 8,
@@ -94,12 +106,13 @@ pub fn setup(mut commands: Commands, mut mediums: ResMut<Assets<ScatteringMedium
         AtmosphereEnvironmentMapLight::default(),
         DistanceFog {
             color: Color::srgb(0.65, 0.71, 0.73),
-            falloff: FogFalloff::Exponential { density: 0.0011 },
+            falloff: FogFalloff::Exponential { density: 0.0 },
             ..default()
         },
     ));
     commands.spawn((
-        Name::new("Late afternoon sun"),
+        Name::new("Sun / moon"),
+        bevy::camera::visibility::RenderLayers::from_layers(&[0, 1]),
         DirectionalLight {
             illuminance: 65000.0,
             color: Color::srgb(1.0, 0.85, 0.66),
@@ -109,13 +122,14 @@ pub fn setup(mut commands: Commands, mut mediums: ResMut<Assets<ScatteringMedium
         },
         Transform::from_xyz(-0.65, 0.42, -0.55).looking_at(Vec3::ZERO, Vec3::Y),
         CascadeShadowConfigBuilder {
-            num_cascades: 3,
-            maximum_distance: 180.0,
-            first_cascade_far_bound: 22.0,
+            num_cascades: 4,
+            maximum_distance: 320.0,
+            first_cascade_far_bound: 16.0,
             ..default()
         }
         .build(),
     ));
+    commands.insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 });
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.68, 0.78, 1.0),
         brightness: 180.0,
@@ -226,9 +240,14 @@ pub fn controls(
     } else {
         transform.translation.y = transform.translation.y.clamp(ground, 450.0);
     }
-    for (i, key) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
-        .iter()
-        .enumerate()
+    for (i, key) in [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+    ]
+    .iter()
+    .enumerate()
     {
         if keys.just_pressed(*key) {
             **transform = bookmark(i);
@@ -291,6 +310,7 @@ pub fn controls(
     }
 }
 pub fn hud(
+    lighting: Res<crate::lighting::Lighting>,
     weather: Res<crate::weather::WeatherState>,
     time: Res<Time>,
     wind: Res<WindSettings>,
@@ -303,7 +323,7 @@ pub fn hud(
     *average = *average * 0.95 + time.delta_secs() * 0.05;
     let (resident, pending) = streaming.counts();
     text.0 = format!(
-        "{}  ·  {:.0} FPS  ·  WIND {:.1} m/s {}\n{} patches / {} loading  ·  {} detail\n\nWASD move  ·  RMB look  ·  Shift faster  ·  F fly/walk\n1–3 viewpoints  ·  Arrows wind  ·  Space pause\nG gusts  ·  L leaves  ·  V debug  ·  F2 quality\nF1 hide controls  ·  F12 photograph  ·  Esc exit",
+        "{}  ·  {:.0} FPS  ·  WIND {:.1} m/s {}\n{} patches / {} loading  ·  {} detail\n\nWASD move  ·  RMB look  ·  Shift faster  ·  F fly/walk\n1–4 viewpoints  ·  Arrows wind  ·  Space pause\nG gusts  ·  L leaves  ·  V debug  ·  F2 quality\nF1 hide controls  ·  F12 photograph  ·  Esc exit",
         if camera.flying { "FLY" } else { "WALK" },
         1.0 / average.max(0.0001),
         wind.speed,
@@ -316,6 +336,10 @@ pub fn hud(
             "Reduced"
         }
     );
+    text.0.push_str(&format!(
+        "\nTime {:.2}h · {:.3}× · T hold · [ ] hour · , . speed",
+        lighting.hour, lighting.speed
+    ));
     text.0.push_str(&format!(
         "\nWeather: {} · {} · blend {:.1}/5s\nN next weather · P hold/resume cycle",
         weather.target.name(),
@@ -355,6 +379,7 @@ pub fn debug_view(
     }
 }
 pub fn automation(
+    weather_gpu: Res<crate::weather_render::WeatherGpu>,
     weather: Res<crate::weather::WeatherState>,
     mut options: ResMut<RunOptions>,
     time: Res<Time>,
@@ -424,7 +449,12 @@ pub fn automation(
             );
         }
         assert!(
-            !options.smoke || (options.gpu_verified && options.cloud_verified),
+            !options.smoke
+                || (options.gpu_verified
+                    && options.cloud_verified
+                    && weather_gpu
+                        .haze_ready
+                        .load(std::sync::atomic::Ordering::Acquire)),
             "GPU wind/terrain parity or cloud checks were not verified"
         );
         info!(

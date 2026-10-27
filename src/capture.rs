@@ -13,6 +13,7 @@ use std::{path::PathBuf, time::Instant};
 #[derive(Resource)]
 pub struct VisualTest {
     pub view: usize,
+    pub travel: bool,
     pub output: PathBuf,
     pub fps: u32,
     pub total: u32,
@@ -46,6 +47,7 @@ impl VisualTest {
             "meadow" => 0,
             "grove" => 1,
             "vista" => 2,
+            "woodland" => 3,
             _ => panic!("unknown view"),
         };
         let fps: u32 = value("--capture-fps", "30")
@@ -67,6 +69,7 @@ impl VisualTest {
             "capture output directory must be empty"
         );
         Some(Self {
+            travel: args.iter().any(|a| a == "--camera-travel"),
             view,
             output,
             fps,
@@ -83,6 +86,9 @@ impl VisualTest {
     }
 }
 pub fn update(
+    lighting: Res<crate::lighting::Lighting>,
+    weather: Res<crate::weather::WeatherState>,
+    gpu: Res<crate::weather_render::WeatherGpu>,
     test: Option<ResMut<VisualTest>>,
     options: Res<RunOptions>,
     streaming: Res<Streaming>,
@@ -95,6 +101,12 @@ pub fn update(
     let Some(mut test) = test else { return };
     test.dt = 0.0;
     *camera.0 = bookmark(test.view);
+    if test.travel {
+        camera.0.translation.x += (clock.seconds * 0.15).sin() * 12.;
+        camera.0.translation.z -= clock.seconds * 4.;
+        camera.0.translation.y =
+            crate::terrain::height(camera.0.translation.x, camera.0.translation.z) + 2.2;
+    }
     camera.1.flying = true;
     for mut visibility in &mut ui {
         *visibility = Visibility::Hidden;
@@ -111,6 +123,7 @@ pub fn update(
             && streaming.completed == test.last_completed
             && options.gpu_verified
             && options.cloud_verified
+            && gpu.haze_ready.load(std::sync::atomic::Ordering::Acquire)
         {
             test.stable += 1;
         } else {
@@ -121,6 +134,7 @@ pub fn update(
             return;
         }
         test.started = true;
+        std::fs::write(test.output.join("lighting.txt"),format!("seed={}\ntime_of_day={}\nday_length={}\ntime_held={}\nweather={}\nexposure_ev100={}\nshadow_cascades=4\nshadow_size=2048\nhaze=128x64x64\nsky_visibility=31x31x3\ngpu_ready=true\n",crate::terrain::SEED,lighting.hour,lighting.day_length,lighting.held,weather.target.name(),lighting.ev100)).expect("write lighting metadata");
         info!(
             "VISUAL ready: view={} camera={:?} frames={} fps={}",
             test.view, camera.0.translation, test.total, test.fps
@@ -165,7 +179,9 @@ pub struct CapturePlugin;
 impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
         use bevy::render::{Render, RenderApp, RenderSystems};
-        if !app.world().contains_resource::<VisualTest>() {
+        if !app.world().contains_resource::<VisualTest>()
+            || std::env::args().any(|a| a == "--live-lighting-noise")
+        {
             return;
         }
         app.sub_app_mut(RenderApp).add_systems(

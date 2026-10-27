@@ -1,3 +1,4 @@
+#import tsushima::sky_visibility::{sky_visibility,local_irradiance}
 /*
 MIT License
 
@@ -377,8 +378,9 @@ fn apply_pbr_lighting(
 
     let specular_transmissive_color = specular_transmission * in.material.base_color.rgb;
 
-    let diffuse_occlusion = in.diffuse_occlusion;
-    let specular_occlusion = in.specular_occlusion;
+    let sky_occlusion = sky_visibility(in.world_position.xyz,in.N);
+    let diffuse_occlusion = in.diffuse_occlusion * sky_occlusion;
+    let specular_occlusion = in.specular_occlusion * sqrt(sky_occlusion);
 
     // Neubelt and Pettineo 2013, "Crafting a Next-gen Material Pipeline for The Order: 1886"
     let NdotV = max(dot(in.N, in.V), 0.0001);
@@ -707,7 +709,7 @@ fn apply_pbr_lighting(
     // NdotV = 1.0;
     // F0 = vec3<f32>(0.0)
     // diffuse_occlusion = vec3<f32>(1.0)
-    transmitted_light += ambient::ambient_light(diffuse_transmissive_lobe_world_position, -in.N, -in.V, 1.0, diffuse_transmissive_color, vec3<f32>(0.0), 1.0, vec3<f32>(1.0));
+    transmitted_light += sky_visibility(in.world_position.xyz,-in.N) * ambient::ambient_light(diffuse_transmissive_lobe_world_position, -in.N, -in.V, 1.0, diffuse_transmissive_color, vec3<f32>(0.0), 1.0, vec3<f32>(1.0));
 #endif
 
     // Diffuse indirect lighting can come from a variety of sources. The
@@ -769,7 +771,8 @@ fn apply_pbr_lighting(
         found_diffuse_indirect,
     );
 
-    indirect_light += environment_light.diffuse * diffuse_occlusion;
+    let local_sky=local_irradiance(in.world_position.xyz,in.N);
+    indirect_light += mix(environment_light.diffuse * diffuse_occlusion,local_sky.rgb*diffuse_color*in.diffuse_occlusion,local_sky.a);
     if (!use_ssr) {
         indirect_light += environment_light.specular * specular_occlusion;
     }
@@ -842,7 +845,8 @@ fn apply_pbr_lighting(
     );
 
 #ifdef STANDARD_MATERIAL_DIFFUSE_TRANSMISSION
-    transmitted_light += transmitted_environment_light.diffuse * diffuse_transmissive_color;
+    let local_back_sky=local_irradiance(in.world_position.xyz,-in.N);
+    transmitted_light += mix(transmitted_environment_light.diffuse*sky_visibility(in.world_position.xyz,-in.N),local_back_sky.rgb,local_back_sky.a)*diffuse_transmissive_color;
 #endif  // STANDARD_MATERIAL_DIFFUSE_TRANSMISSION
 #ifdef STANDARD_MATERIAL_SPECULAR_TRANSMISSION
     specular_transmitted_environment_light = transmitted_environment_light.specular * specular_transmissive_color;

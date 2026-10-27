@@ -165,3 +165,7 @@ A scheduled transition starts after two simulation seconds normally, or five
 seconds in benchmark mode to leave a warm-up interval. Stationary benchmarks
 report initial, transition, and settled frame-time distributions separately,
 including the number of frames above 50 ms. They do not save screenshots.
+
+## Sky-driven woodland lighting
+
+See [lighting, woodland controls, reference analysis, and the vegetation roadmap](docs/LIGHTING_AND_WOODLAND.md) and the expanded Patry slide dissection.

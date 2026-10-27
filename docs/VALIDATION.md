@@ -256,3 +256,83 @@ Final smoke log: `captures/cloud-final-smoke.log` (720 frames, 441 generated
 patches, both GPU validations passed). The final executable and every source hash
 match the final capture metadata. No render-source changes were made after those
 captures.
+
+
+## Sky-driven woodland milestone (2026-10-27)
+
+Implementation and research: [LIGHTING_AND_WOODLAND.md](LIGHTING_AND_WOODLAND.md),
+[Patry dissection](REAL_TIME_SAMURAI_CINEMA.md#woodland-lighting-dissection-2026-10).
+
+`cargo test` passes 24 Rust tests and seven composed-shader tests. Coverage includes
+celestial periodicity/horizon continuity, finite visibility coefficients, forward-only
+proxy intersections, scene streaming, and forward/depth/shadow foliage variants.
+The shader suite also composes haze with single/multisampled depth and the sky
+relighting compute shader. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+and `git diff --check` pass.
+
+The interactive foliage regression was addressed by restoring visible/depth blade
+coverage agreement and prior two-sided transmission behavior. Directional grass
+casters now fade over 36–52 m instead of casting to 160 m. The camera uses Gaussian
+shadow filtering explicitly. These choices supersede the initial plan where
+necessary; see the implementation document for the reasoning.
+
+`captures/lighting-verified-meadow/` records four seconds at 20 fps with wind,
+the celestial clock, and normal frame-varying lighting noise enabled. All 80 frames
+completed without renderer errors. A downsampled lower-grass ROI has a median
+consecutive-frame absolute difference of 2.20 gray levels (maximum 3.29), with
+maximum mean-luminance change 0.36 on a 0–255 scale. This checks broad brightness
+pulsing; it is not proof that every fine shadow edge is temporally alias-free.
+
+Early `lighting-final-*`, `woodland-review*`, and `woodland-night-review` captures
+are development comparisons, not the final source state. The authoritative
+captures use the `lighting-verified-*` prefix and include source hashes, binary
+hash, source diff, and per-view `lighting.txt` settings.
+
+Final fixed-view coverage includes dawn (06:00), noon, golden hour (16:30),
+dusk (18:00), and midnight, plus cloudy, foggy, rainy, and storm conditions.
+Every run completed its wind/terrain parity checks, 40 cloud GPU checks, haze
+readiness fence, and screenshot write without shader errors. The foggy comparison
+confirmed the correction to double-applied weather dimming: low forest layers
+retain sky-colored haze rather than falling to black.
+
+`lighting-verified-traversal` contains 100 frames over ten seconds, moving roughly
+40 m through the woodland with live lighting noise. The path approaches the rock
+receiver and crosses grass caster-fade/cascade regions. Contact sheets and sampled
+frames show continuous lighting and persistent rock shadows; the movie is retained
+for fine edge inspection. Fixed-view and traversal capture metadata hashes match
+the final executable and all render source files.
+
+### Frame cost
+
+Stationary 20-second runs on Apple M3 Pro / Metal, 1920×1080, 4× MSAA, half-resolution
+clouds, held clear weather/time, with the first three seconds excluded:
+
+| View | Samples | Median | p95 | Maximum | Frames over 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Meadow | 767 | 22.02 ms | 38.12 ms | 47.20 ms | 0 |
+| Woodland | 454 | 37.26 ms | 53.23 ms | 60.72 ms | 48 |
+
+Both peaked at 441 resident patches. Screenshot readback is excluded. Logs are
+`captures/lighting-verified-benchmark-meadow.log` and
+`captures/lighting-verified-benchmark-woodland.log`. The preceding cloud milestone
+reported approximately 24 ms stationary / 23 ms traversal, but its weather and
+benchmark sequence differ; those are context, not a controlled speedup claim.
+The woodland costs substantially more and neither view meets a consistent 60 fps
+target. Per-pass GPU timestamps and actual resident GPU memory were not collected;
+the allocation estimates in the implementation document are not residency measurements.
+
+The final woodland smoke run completed 720 frames, generated 441 patches, passed
+wind/terrain and cloud GPU checks, and verified haze readiness. Log:
+`captures/lighting-verified-smoke.log`; its screenshot is `captures/overview.png`.
+
+Fifteen final capture runs were checked for renderer errors and matching source /
+executable hashes. Additional coverage includes the original grove, quarter-resolution
+clouds at the vista, a ten-second clear-to-storm transition, and a complete day/night
+cycle accelerated to 24 seconds. The accelerated-cycle exposure deliberately still
+adapts in real seconds, so it lags rapid illumination changes more than the normal
+24-minute cycle; use held-time captures when comparing material response.
+
+Remaining visual limits are documented rather than hidden: coarse froxels can alias
+thin shafts, procedural probe proxies cannot capture leaf-scale indirect occlusion,
+and fine moving shadow edges are not guaranteed alias-free. The next content stage
+is still separate from this lighting milestone.

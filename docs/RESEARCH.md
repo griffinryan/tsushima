@@ -138,3 +138,7 @@ Our renderer now combines periodic gradient/cellular noise, filtered erosion,
 and depth-dependent Henyey–Greenstein scattering. The per-view compute pass remains;
 the presentation’s scrolling paraboloid cache and atmosphere LUT architecture are
 not implemented. See [validation](VALIDATION.md) for measured results.
+
+## Sky-driven woodland lighting
+
+See [lighting, woodland controls, reference analysis, and the vegetation roadmap](LIGHTING_AND_WOODLAND.md) and the expanded Patry slide dissection.

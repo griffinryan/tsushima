@@ -1,13 +1,6 @@
 //! Coordinated, deterministic atmosphere and material state.
-use crate::{
-    camera::Explorer,
-    wind::{WindClock, WindSettings},
-};
-use bevy::{
-    light::{FogVolume, VolumetricFog, VolumetricLight},
-    pbr::{DistanceFog, FogFalloff},
-    prelude::*,
-};
+use crate::wind::{WindClock, WindSettings};
+use bevy::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weather {
@@ -215,67 +208,10 @@ impl Plugin for WeatherPlugin {
 }
 #[derive(Component)]
 pub struct WeatherSun;
-#[derive(Component)]
-pub struct WeatherMist;
-pub fn setup(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    camera: Single<Entity, With<Explorer>>,
-    sun: Single<Entity, With<DirectionalLight>>,
-) {
-    use bevy::{
-        asset::RenderAssetUsages,
-        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-    };
-    let size = 32u32;
-    let mut data = Vec::new();
-    for z in 0..size {
-        for y in 0..size {
-            for x in 0..size {
-                let height = y as f32 / (size - 1) as f32;
-                let n = crate::wind::noise(Vec2::new(x as f32, z as f32) * 0.18) * 0.5 + 0.5;
-                let edge = (height * 8.).min(1.) * ((1. - height) * 4.).min(1.);
-                data.push((255. * edge * (1. - height).powi(2) * (0.35 + 0.65 * n)) as u8);
-            }
-        }
-    }
-    let mut density_image = Image::new(
-        Extent3d {
-            width: size,
-            height: size,
-            depth_or_array_layers: size,
-        },
-        TextureDimension::D3,
-        data,
-        TextureFormat::R8Unorm,
-        RenderAssetUsages::default(),
-    );
-    density_image.sampler =
-        bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
-            address_mode_u: bevy::image::ImageAddressMode::Repeat,
-            address_mode_w: bevy::image::ImageAddressMode::Repeat,
-            mag_filter: bevy::image::ImageFilterMode::Linear,
-            min_filter: bevy::image::ImageFilterMode::Linear,
-            ..default()
-        });
-    let texture = images.add(density_image);
-    commands.entity(*camera).insert(VolumetricFog {
-        step_count: 24,
-        jitter: 0.,
-        ambient_intensity: 0.3,
-        ..default()
-    });
-    commands.entity(*sun).insert((WeatherSun, VolumetricLight));
-    commands.spawn((
-        WeatherMist,
-        FogVolume {
-            density_texture: Some(texture),
-            density_factor: 0.,
-            ..default()
-        },
-        Transform::from_xyz(0., 25., 0.).with_scale(Vec3::new(2300., 110., 2300.)),
-    ));
+pub fn setup(mut commands: Commands, sun: Single<Entity, With<DirectionalLight>>) {
+    commands.entity(*sun).insert(WeatherSun);
 }
+
 pub fn update(
     time: Res<Time>,
     visual: Option<Res<crate::capture::VisualTest>>,
@@ -283,9 +219,7 @@ pub fn update(
     keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<WeatherState>,
     mut wind: ResMut<WindSettings>,
-    mut sun: Query<&mut DirectionalLight, With<WeatherSun>>,
-    mut cameras: Query<(&mut DistanceFog, &mut VolumetricFog), With<Explorer>>,
-    mut mist: Query<&mut FogVolume, With<WeatherMist>>,
+
     mut ambient: ResMut<GlobalAmbientLight>,
 ) {
     if visual.is_none() {
@@ -328,35 +262,7 @@ pub fn update(
         wind.turbulence = 0.35 + f.storm * 0.1;
         wind.leaf_rate = 1.8 + f.storm * 0.7;
     }
-    let cool = (f.cover - 0.25).max(0.) / 0.75;
-    let sun_color = LinearRgba::from(Color::srgb(1., 0.85, 0.66))
-        .to_vec4()
-        .lerp(
-            LinearRgba::from(Color::srgb(0.78, 0.85, 1.)).to_vec4(),
-            cool,
-        );
-    for mut light in &mut sun {
-        light.illuminance = f.sun + state.flash * 100000.;
-        light.color = Color::linear_rgba(sun_color.x, sun_color.y, sun_color.z, 1.);
-    }
-    let fog = Color::linear_rgb(0.38 - cool * 0.18, 0.46 - cool * 0.20, 0.52 - cool * 0.20);
-    for (mut distance, mut volume) in &mut cameras {
-        distance.color = fog;
-        distance.falloff = FogFalloff::Exponential { density: f.fog };
-        volume.ambient_color = fog;
-        volume.ambient_intensity = 0.3 + state.flash * 2.;
-    }
-    for mut volume in &mut mist {
-        volume.density_factor = (f.fog - 0.0011) * 0.4;
-        volume.density_texture_offset = Vec3::new(
-            clock.displacement.x / 2300.,
-            0.,
-            clock.displacement.y / 2300.,
-        );
-        volume.light_intensity = 0.6;
-        volume.fog_color = fog;
-    }
-    ambient.brightness = 25. + state.flash * 150.;
+    ambient.brightness = state.flash * 150.;
 }
 
 #[cfg(test)]
@@ -420,6 +326,10 @@ pub struct Surface {
     #[texture(107)]
     #[sampler(108)]
     pub cloud_shadows: Handle<Image>,
+    #[storage(109, read_only)]
+    pub sky_visibility: Handle<ShaderBuffer>,
+    #[storage(112, read_only)]
+    pub sky_irradiance: Handle<ShaderBuffer>,
 }
 impl MaterialExtension for Surface {
     fn fragment_shader() -> ShaderRef {

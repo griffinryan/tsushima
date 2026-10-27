@@ -47,19 +47,24 @@ fn vertex(v:Vertex)->VertexOutput {
         let c2=mix(vec3(0.0,blade.w*0.76,0.0),tip,0.5);
         let u=1.0-t;
         let center=3.0*u*u*t*c1+3.0*u*t*t*c2+t*t*t*tip;
-        let tangent=normalize(3.0*u*u*c1+6.0*u*t*(c2-c1)+3.0*t*t*(tip-c2));
+        let tangent=normalize(3.0*u*u*c1+6.0*u*t*(c2-c1)+3.0*t*t*(tip-c2)+vec3(0.,0.00001,0.));
         let side=normalize(vec3(shape.x,0.0,shape.y)-tangent*dot(vec3(shape.x,0.0,shape.y),tangent));
         let normal=normalize(cross(side,tangent));
         let view_dir=normalize(wind[2].xyz-root);
-        // Physical width compensation uses the main camera for every pass, including shadows.
+        // The depth prepass must match visible blade coverage for contact shadows.
         let coverage=1.0+0.65*smoothstep(fades.x,fades.y,distance_to_camera)
             +0.65*smoothstep(fades.z,fades.w,distance_to_camera);
         let edge=1.0+0.8*pow(1.0-abs(dot(normal,view_dir)),3.0);
         var width=shape.z*(1.0-t*0.98)*coverage*edge;
         if seed_head {width=(0.008+0.075*sin(clamp((t-0.55)/0.45,0.0,1.0)*3.14159))*coverage;}
+#ifdef FOLIAGE_SHADOW_PASS
+        // Fade individual casters before the CPU removes the patch. Do not
+        // change camera-depth geometry: that would create false contact shadows.
+        visibility*=1.-smoothstep(36.,52.,distance_to_camera);
+#endif
         world=vec4(root+(center+side*v.position.x*width)*visibility,1.0);
         n=normalize(normal+side*v.position.x*0.25);
-        color=vec4(tint.rgb*mix(0.5,1.2,t),1.0);
+        color=vec4(tint.rgb*mix(0.95,1.2,t),mix(0.4,1.,smoothstep(0.,0.65,t)));
         if seed_head {color=vec4(mix(color.rgb,vec3(0.64,0.51,0.26),smoothstep(0.5,0.75,t)),1.0);}
     } else if settings.x<2.5 {
         let root=model[3].xyz;
@@ -107,9 +112,15 @@ fn vertex(v:Vertex)->VertexOutput {
 #ifdef PREPASS_PIPELINE
 #ifdef NORMAL_PREPASS_OR_DEFERRED_PREPASS
     out.world_normal=n;
+#ifdef VERTEX_TANGENTS
+    out.world_tangent=vec4(mesh_functions::mesh_normal_local_to_world(v.tangent.xyz,v.instance_index),v.tangent.w);
+#endif
 #endif
 #else
     out.world_normal=n;
+#ifdef VERTEX_TANGENTS
+    out.world_tangent=vec4(mesh_functions::mesh_normal_local_to_world(v.tangent.xyz,v.instance_index),v.tangent.w);
+#endif
 #endif
     out.uv=v.uv;out.uv_b=v.uv_b;out.color=color;
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX

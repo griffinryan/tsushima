@@ -2,9 +2,13 @@ mod camera;
 mod capture;
 mod cloud_noise;
 mod foliage;
+mod haze;
 mod impostor;
 mod leaves;
+mod lighting;
 mod rain;
+mod sky_relight;
+mod sky_visibility;
 mod terrain;
 mod weather;
 mod weather_render;
@@ -19,7 +23,7 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n--weather clear|cloudy|foggy|rain|thunderstorm  --weather-hold  --weather-cycle\n--weather-transition-to STATE (2s delay; 5s in benchmarks)  --cloud-quality half|quarter\n--benchmark-stationary  Hold camera still to isolate transition timing\n\nWASD move, RMB look, F fly, 1–3 bookmarks, arrows wind, N next weather, P hold weather, Space pause, F1 controls."
+            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista|woodland  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n--weather clear|cloudy|foggy|rain|thunderstorm  --weather-hold  --weather-cycle\n--weather-transition-to STATE (2s delay; 5s in benchmarks)  --cloud-quality half|quarter\n--time-of-day HOUR  --day-length SECONDS  --time-hold  --time-cycle  --camera-travel (visual tests)\n--benchmark-stationary  Hold camera still to isolate transition timing\n\nWASD move, RMB look, F fly, 1–4 bookmarks, arrows wind, N next weather, P hold weather, Space pause, F1 controls, T hold time, [ ] hour, , . time speed, F3 lighting diagnostics."
         );
         return;
     }
@@ -53,6 +57,15 @@ fn main() {
         app.insert_resource(visual);
     }
     app.insert_resource(camera::RunOptions {
+        initial_view: args.iter().position(|a| a == "--view").map_or(0, |i| {
+            match args.get(i + 1).map(String::as_str) {
+                Some("meadow") => 0,
+                Some("grove") => 1,
+                Some("vista") => 2,
+                Some("woodland") => 3,
+                _ => panic!("unknown view"),
+            }
+        }),
         smoke: args.iter().any(|a| a == "--smoke"),
         benchmark: args.iter().any(|a| a == "--benchmark"),
         benchmark_seconds,
@@ -61,6 +74,7 @@ fn main() {
         ..default()
     })
     .insert_resource(weather::WeatherState::parse(&args))
+    .insert_resource(lighting::Lighting::parse(&args))
     .insert_resource(Time::<Fixed>::from_hz(60.0))
     .insert_resource(wind::WindSettings::preset(preset))
     .init_resource::<wind::WindClock>()
@@ -85,6 +99,8 @@ fn main() {
     .add_plugins(capture::CapturePlugin)
     .add_plugins((
         weather::WeatherPlugin,
+        haze::HazePlugin,
+        sky_relight::SkyRelightPlugin,
         rain::RainPlugin,
         MaterialPlugin::<weather::SurfaceMaterial>::default(),
     ))
@@ -113,6 +129,7 @@ fn main() {
             camera::automation,
             capture::update,
             weather::update,
+            lighting::update,
             wind::update,
             weather_render::update,
             leaves::emitters,
@@ -151,6 +168,7 @@ mod scene_tests {
         .init_asset::<weather::SurfaceMaterial>()
         .init_asset::<weather_render::CloudMaterial>()
         .insert_resource(weather::WeatherState::new(weather::Weather::Clear))
+        .init_resource::<lighting::Lighting>()
         .init_resource::<wind::WindSettings>()
         .init_resource::<wind::WindClock>()
         .init_resource::<world::Streaming>()

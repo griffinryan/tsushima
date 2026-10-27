@@ -17,7 +17,7 @@ def run(args, **kwargs):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--output", type=Path, default=ROOT / "captures" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
-    p.add_argument("--view", choices=["all", "meadow", "grove", "vista"], default="all")
+    p.add_argument("--view", choices=["all", "meadow", "grove", "vista", "woodland"], default="all")
     p.add_argument("--wind-preset", choices=["calm", "cinematic", "strong"], default=None)
     p.add_argument("--weather", choices=["clear", "cloudy", "foggy", "rain", "thunderstorm"], default="clear")
     p.add_argument("--weather-transition-to", choices=["clear", "cloudy", "foggy", "rain", "thunderstorm"])
@@ -26,6 +26,11 @@ def main():
     p.add_argument("--duration", type=float, default=8)
     p.add_argument("--capture-fps", type=int, default=30)
     p.add_argument("--no-build", action="store_true")
+    p.add_argument("--time-of-day", type=float, default=15.)
+    p.add_argument("--day-length", type=float, default=1440.)
+    p.add_argument("--time-cycle", action="store_true")
+    p.add_argument("--camera-travel", action="store_true")
+    p.add_argument("--live-lighting-noise", action="store_true")
     a = p.parse_args()
     if not 0 < a.duration <= 120 or a.capture_fps not in (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60):
         p.error("duration must be (0,120]; fps must divide 60")
@@ -46,10 +51,16 @@ def main():
     }
     (output / "source.diff").write_text(run(["git", "diff"], capture_output=True, text=True).stdout)
     (output / "metadata.json").write_text(json.dumps(metadata, indent=2))
-    for view in (["meadow", "grove", "vista"] if a.view == "all" else [a.view]):
+    for view in (["meadow", "grove", "vista", "woodland"] if a.view == "all" else [a.view]):
         frames = output / view
         frames.mkdir()
-        weather_args = ["--weather", a.weather, "--cloud-quality", a.cloud_quality]
+        weather_args = ["--weather", a.weather, "--cloud-quality", a.cloud_quality, "--time-of-day", str(a.time_of_day), "--day-length", str(a.day_length)]
+        if a.live_lighting_noise:
+            weather_args += ["--live-lighting-noise"]
+        if a.camera_travel:
+            weather_args += ["--camera-travel"]
+        if a.time_cycle:
+            weather_args += ["--time-cycle"]
         if a.wind_preset:
             weather_args += ["--wind-preset", a.wind_preset]
         if a.weather_transition_to:

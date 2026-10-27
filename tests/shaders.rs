@@ -76,7 +76,10 @@ fn compile(path: &str, flags: &[&str]) {
     let sources = sources();
     let mut composer = Composer::default();
     let mut defs: HashMap<_, _> = [
-        ("MATERIAL_BIND_GROUP", 3),
+        (
+            "MATERIAL_BIND_GROUP",
+            if path.ends_with("haze.wgsl") { 1 } else { 3 },
+        ),
         ("MAX_CASCADES_PER_LIGHT", 4),
         ("MAX_DIRECTIONAL_LIGHTS", 10),
         ("MAX_RECT_LIGHTS", 10),
@@ -134,6 +137,7 @@ fn foliage_shadow_compiles() {
             "VERTEX_OUTPUT_INSTANCE_INDEX",
             "VISIBILITY_RANGE_DITHER",
             "UNCLIPPED_DEPTH_ORTHO_EMULATION",
+            "FOLIAGE_SHADOW_PASS",
         ],
     );
 }
@@ -185,4 +189,15 @@ fn weather_shaders_compile() {
             "VERTEX_COLORS",
         ],
     );
+}
+
+#[test]
+fn haze_compiles() {
+    compile("assets/shaders/haze.wgsl", &["MULTISAMPLED"]);
+    compile("assets/shaders/haze.wgsl", &[]);
+}
+
+#[test]
+fn sky_relighting_compiles() {
+    compile("assets/shaders/sky_relight.wgsl", &[]);
 }

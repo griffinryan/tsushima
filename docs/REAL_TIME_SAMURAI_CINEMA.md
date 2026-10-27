@@ -200,3 +200,157 @@ heights, weather strengths, footprints, and angles. Readback validates finite
 values and bounds. Both smoke completion and the capture warm-up fence require
 these checks, alongside the existing wind/terrain parity check. CPU tests cover
 periodicity in all axes and mip averaging.
+
+## Woodland lighting dissection (2026-10)
+
+The cloud milestone above is a historical baseline. The new implementation and
+its current validation are documented in [Lighting and Woodland](LIGHTING_AND_WOODLAND.md).
+In particular, the analytic environment sky has been replaced, time is no longer
+fixed, and local haze now has its own froxel pass.
+
+### Read the illumination equation before copying the probe layout
+
+For a diffuse surface at position `p`, outgoing radiance is approximately
+
+```text
+Lo(p,n) = albedo / pi * integral_sphere Lsky(w) V(p,w) max(dot(n,w),0) dw
+          + shadowed directional lighting + indirect bounce
+```
+
+`Lsky` changes with weather and time. `V` describes geometry and should not change
+when exposure or the camera changes. The cosine lobe describes the receiving
+surface. Confusing those quantities creates familiar errors: darkening direct
+sunlight with ambient occlusion, treating cloudy weather as a blue ambient color,
+or making an enclosed forest as bright as an open meadow.
+
+[Slides 24–49](https://advances.realtimerendering.com/s2021/jpatry_advances2021/index.html#/23)
+separate visibility, bounce, directional detail, and negative-lobe repair. The
+engineering consequence is more important than copying their grid dimensions:
+keep geometric transfer separate from radiance and make each inspectable.
+
+Our local volume stores nine monochrome SH coefficients per probe. A compute pass
+samples the actual cloud-lit sky cubemap in 64 deterministic directions, evaluates
+clamped visibility in each direction, and projects their product into nine RGB
+coefficients. Cosine convolution scales bands by `1`, `2/3`, and `1/4` when the
+Lambertian `1/pi` is included. Shading interpolates eight surrounding probes,
+evaluates the receiving normal, and clamps negative irradiance. The back-facing
+leaf lobe evaluates the opposite normal. This makes a warm low sky illuminate a
+leaf differently from cool overhead sky.
+
+This numerical projection is an original adaptation. It is not Sucker Punch's SH
+product implementation, transfer bake, or nonlinear deringing solver. Clamping
+negative values is robust but can change energy. At only three height layers,
+visibility near a narrow trunk or thin rock edge is intentionally approximate;
+directional and contact shadows supply those finer details.
+
+### Bounce is not a minimum ambient brightness
+
+[Slides 25–42](https://advances.realtimerendering.com/s2021/jpatry_advances2021/index.html#/24)
+show why visibility alone cannot account for indirect illumination. A useful
+implementation must decide whether it represents sky visibility, bounced sky,
+or bounced directional light. Adding an arbitrary ambient constant hides that
+decision and makes night and overcast tuning fragile.
+
+Our lower-hemisphere term is a bounded warm ground response to the current sky,
+attenuated by local openness. It gives readable canopy interiors without adding a
+second unoccluded ambient light. It does **not** reproduce colored multiple bounces,
+sunlit-wall bounce, interiors, or changing geometry. The procedural canopy proxies
+are porous ellipsoids with opaque trunk and rock approximations; they do not bake
+individual animated leaves. Inspect the visibility view before tuning brightness.
+
+### Shadows and vegetation: distinguish source evidence from adaptation
+
+Patry's deck does not specify this project's cascaded-shadow stabilization or a
+complete vegetation shader. Bevy already snaps cascade projections to shadow texels.
+Our work therefore concerns caster consistency, overlap, bias, and range rather
+than a replacement shadow algorithm. Visual canopy LODs no longer determine the
+shadow silhouette: a separate wind-deformed canopy mesh occupies a shadow-only
+render layer. Cloud occlusion affects both leaf lobes. Following interactive regression feedback,
+thin foliage retains its previous geometric transmission behavior rather than adding
+unstable back-lobe shadow-map reception.
+
+[Wohllaib's grass presentation](https://archive.thedatadungeon.com/ghost_of_tsushima_2020/documents/gdc_2021/gdc_2021_procedural_grass_in_got.pdf)
+is the vegetation-specific companion: read slides 24–30 for curve geometry and
+33–37 for shading normals and filtering. In our adaptation, curve derivatives
+orient the blade, rounded normals soften its cross-section, and root occlusion
+reduces indirect light rather than tinting every illumination term. Camera-facing
+width compensation is shared by visible and depth geometry. An initial attempt
+to exclude it from prepasses caused a contact-shadow coverage mismatch and was
+reverted. A directional-shadow specialization fades grass casters without changing
+camera-depth coverage.
+
+### Atmosphere: shared inputs are necessary, not sufficient
+
+[Slides 82–94](https://advances.realtimerendering.com/s2021/jpatry_advances2021/index.html#/81)
+connect sky and atmospheric illumination. Sharing a sun direction alone does not
+achieve this: visible sky, environment lighting, cloud ambient light, and haze
+must consume consistent radiance. Otherwise a cloud can appear dark while the
+world remains lit by an unrelated clear sky.
+
+The weather compute pass reads Bevy's completed sky-view LUT, projects it into
+world directions, adds our volumetric clouds, and builds the environment maps.
+The sky-view mapping is adapted from Bevy 0.19.1; it assumes this scene's Earth
+surface tangent frame. It has a deliberate one-frame atmosphere latency because
+Bevy updates the LUT during camera rendering. SH relighting follows the cloud
+compute dispatch; opaque materials and haze then read the resulting maps and
+probe coefficients. This ordering avoids partially written environment textures.
+The cubemap filter remains a small angular approximation, not a full GGX filter.
+
+### Haze integration and what density antialiasing actually solves
+
+For a homogeneous segment of length `ds`, extinction `sigma`, and source radiance
+`S`, the front-to-back integration is
+
+```text
+Tsegment = exp(-sigma * ds)
+L += Taccumulated * (1 - Tsegment) * S
+Taccumulated *= Tsegment
+```
+
+Scattering color and extinction must remain separate. Multiplying fog color by
+opacity twice produces dark fog; using transmittance as opacity reverses blending.
+A shadow changes incident lighting, not the amount of matter in the air. Directional
+scattering depends on the angle between view ray and incoming light; it must not
+be replaced by a camera-independent bright-fog color.
+
+[Slides 103–120](https://advances.realtimerendering.com/s2021/jpatry_advances2021/index.html#/102)
+address a different aliasing source from cloud-noise filtering: coarse frustum
+cells integrating a rapidly varying density. Their analytic density treatment
+requires an integrable density model. It cannot be transplanted unchanged onto
+arbitrary noisy cloud density. Our implementation uses exponential terrain-relative
+height falloff, a logarithmic depth grid, and per-pixel segment lengths. It stores
+incident lighting and density separately, avoiding interpolation of already
+composited opacity. The atlas uses filtered XY sampling and explicit depth slices.
+It does not claim the presentation's tricubic reconstruction or temporal filtering.
+
+The shadowed source combines cascade visibility, cloud transmittance, a forward HG
+phase function (`g = 0.55`), and locally occluded sky contribution. Depth terminates
+the integral at the visible surface. Existing distance fog and the previous fog
+volume are removed from this path; Bevy's planetary aerial scattering remains.
+The local atmosphere is denser near terrain and weather controls its extinction.
+
+### Exposure, color, and night: separate artistic choices
+
+[Slides 127–177](https://advances.realtimerendering.com/s2021/jpatry_advances2021/index.html#/126)
+should be read as three distinct systems: exposure/contrast, color reproduction,
+and low-light perception. A blue night filter does not reproduce rod/cone response;
+changing exposure cannot repair missing indirect lighting; local contrast can hide
+an underlying light leak. Their material-independent exposure principle motivates
+our smooth illumination-driven exposure, while ACES remains the display transform.
+We do not implement their bilateral local tonemapper, custom primaries, Bradford
+white-balance controls, or Purkinje model in this milestone.
+
+Our full moon is an art-direction choice, not an astronomical calendar. One
+shadowed celestial light switches direction at the horizon, where its direct
+contribution smoothly reaches zero. This saves an atlas but cannot depict a sun
+and moon both contributing direct light above the horizon. The 24-minute cycle
+is a presentation default; deterministic captures hold it unless requested.
+
+### What the remaining deck implies for future work
+
+Relit local reflection probes (61–81) require captured scene geometry, not just a
+sky cubemap. Shared particle illumination (121–126) requires sampling the same
+incident-light field rather than tinting sprites to match a screenshot. Interior
+classification and probe leakage mitigation require authored or generated spatial
+semantics. These are useful next architectural boundaries; none follows merely
+from increasing tree density or adding flowers.

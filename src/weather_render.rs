@@ -17,6 +17,9 @@ use bevy::{
 };
 #[derive(Resource, Clone, ExtractResource)]
 pub struct WeatherGpu {
+    pub haze_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub visibility: Handle<ShaderBuffer>,
+    pub irradiance: Handle<ShaderBuffer>,
     pub noise: Handle<Image>,
     pub checks: Handle<ShaderBuffer>,
     pub buffer: Handle<ShaderBuffer>,
@@ -26,6 +29,8 @@ pub struct WeatherGpu {
     pub diffuse: Handle<Image>,
     pub _shaders: Vec<Handle<Shader>>,
 }
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WeatherCompute;
 pub struct WeatherRenderPlugin;
 impl Plugin for WeatherRenderPlugin {
     fn build(&self, app: &mut App) {
@@ -39,7 +44,10 @@ impl Plugin for WeatherRenderPlugin {
         render
             .add_systems(RenderStartup, init)
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
-            .add_systems(RenderGraph, compute.before(camera_driver));
+            .add_systems(
+                RenderGraph,
+                compute.in_set(WeatherCompute).before(camera_driver),
+            );
     }
 }
 fn texture(images: &mut Assets<Image>, w: u32, h: u32, layers: u32, mips: u32) -> Handle<Image> {
@@ -122,15 +130,19 @@ pub fn setup(
         },
     );
     let gpu = WeatherGpu {
+        haze_ready: Default::default(),
+        irradiance: buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 31 * 31 * 3 * 9])),
+        visibility: buffers.add(ShaderBuffer::from(crate::sky_visibility::bake())),
         checks,
         noise: images.add(noise),
-        buffer: buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 9])),
+        buffer: buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 11])),
         clouds: texture(&mut images, 1920 / divisor, 1080 / divisor, 1, 1),
         shadows: texture(&mut images, 128, 128, 1, 1),
         specular: texture(&mut images, 32, 32, 6, 6),
         diffuse: texture(&mut images, 8, 8, 6, 1),
         _shaders: vec![
             assets.load("shaders/weather_material.wgsl"),
+            assets.load("shaders/sky_visibility.wgsl"),
             assets.load("shaders/weather_common.wgsl"),
             assets.load("shaders/weather_lighting.wgsl"),
         ],
@@ -156,6 +168,7 @@ pub fn setup(
     commands.insert_resource(gpu);
 }
 pub fn update(
+    lighting: Res<crate::lighting::Lighting>,
     state: Res<WeatherState>,
     wind: Res<crate::wind::WindSettings>,
     clock: Res<crate::wind::WindClock>,
@@ -194,7 +207,7 @@ pub fn update(
             up.extend(0.),
             transform.forward().as_vec3().extend(0.),
             Vec4::new(f.cover, f.density, state.wetness, state.flash),
-            Vec4::new(f.sun, f.rain, f.storm, 1. / (1.2 * 2f32.powf(12.5))),
+            Vec4::new(lighting.illuminance, f.rain, f.storm, lighting.exposure()),
             Vec4::new(
                 clock.displacement.x,
                 clock.displacement.y,
@@ -202,7 +215,9 @@ pub fn update(
                 wind.angle.sin() * wind.speed,
             ),
             Vec4::new(size.x as f32, size.y as f32, 0., 0.),
-            Vec4::ZERO,
+            Vec4::new(f.fog, lighting.debug as f32, 0., 0.),
+            lighting.direction.extend(lighting.sky_scale),
+            lighting.color.extend(lighting.ev100),
         ]);
     }
 }
@@ -237,6 +252,7 @@ fn init(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCac
                 texture_3d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
                 storage_buffer::<Vec<Vec4>>(false),
+                texture_2d(TextureSampleType::Float { filterable: true }),
             ),
         ),
     );
@@ -262,12 +278,16 @@ fn init(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCac
 fn prepare(
     mut commands: Commands,
     pipelines: Res<Pipelines>,
+    skies: Query<&bevy::pbr::resources::AtmosphereTextures>,
     gpu: Option<Res<WeatherGpu>>,
     buffers: Res<RenderAssets<GpuShaderBuffer>>,
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
     cache: Res<PipelineCache>,
 ) {
+    let Some(sky) = skies.iter().next() else {
+        return;
+    };
     let Some(gpu) = gpu else {
         return;
     };
@@ -300,6 +320,7 @@ fn prepare(
                 &noise.texture_view,
                 &noise.sampler,
                 checks.buffer.as_entire_binding(),
+                &sky.sky_view_lut.default_view,
             )),
         )
     };
