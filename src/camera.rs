@@ -288,6 +288,7 @@ pub fn controls(
     }
 }
 pub fn hud(
+    weather: Res<crate::weather::WeatherState>,
     time: Res<Time>,
     wind: Res<WindSettings>,
     clock: Res<WindClock>,
@@ -312,6 +313,12 @@ pub fn hud(
             "Reduced"
         }
     );
+    text.0.push_str(&format!(
+        "\nWeather: {} · {} · blend {:.1}/5s\nN next weather · P hold/resume cycle",
+        weather.target.name(),
+        if weather.automatic { "AUTO" } else { "HELD" },
+        weather.blend
+    ));
 }
 pub fn debug_view(
     mut gizmos: Gizmos,

@@ -18,7 +18,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--output", type=Path, default=ROOT / "captures" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     p.add_argument("--view", choices=["all", "meadow", "grove", "vista"], default="all")
-    p.add_argument("--wind-preset", choices=["calm", "cinematic", "strong"], default="cinematic")
+    p.add_argument("--wind-preset", choices=["calm", "cinematic", "strong"], default=None)
+    p.add_argument("--weather", choices=["clear", "cloudy", "foggy", "rain", "thunderstorm"], default="clear")
+    p.add_argument("--weather-transition-to", choices=["clear", "cloudy", "foggy", "rain", "thunderstorm"])
+    p.add_argument("--weather-cycle", action="store_true")
+    p.add_argument("--cloud-quality", choices=["half", "quarter"], default="half")
     p.add_argument("--duration", type=float, default=8)
     p.add_argument("--capture-fps", type=int, default=30)
     p.add_argument("--no-build", action="store_true")
@@ -45,9 +49,16 @@ def main():
     for view in (["meadow", "grove", "vista"] if a.view == "all" else [a.view]):
         frames = output / view
         frames.mkdir()
+        weather_args = ["--weather", a.weather, "--cloud-quality", a.cloud_quality]
+        if a.wind_preset:
+            weather_args += ["--wind-preset", a.wind_preset]
+        if a.weather_transition_to:
+            weather_args += ["--weather-transition-to", a.weather_transition_to]
+        if a.weather_cycle:
+            weather_args += ["--weather-cycle"]
         with (output / f"{view}.log").open("w") as log:
             run([ROOT / "target/release/tsushima", "--visual-test", "--view", view,
-                 "--wind-preset", a.wind_preset, "--output", frames,
+                 *weather_args, "--output", frames,
                  "--duration", a.duration, "--capture-fps", a.capture_fps],
                 stdout=log, stderr=subprocess.STDOUT, timeout=max(240, a.duration * a.capture_fps * 3))
         log_text = (output / f"{view}.log").read_text()

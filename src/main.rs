@@ -3,7 +3,10 @@ mod capture;
 mod foliage;
 mod impostor;
 mod leaves;
+mod rain;
 mod terrain;
+mod weather;
+mod weather_render;
 mod wind;
 mod world;
 
@@ -15,7 +18,7 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n\nWASD move, RMB look, F fly, 1–3 bookmarks, arrows wind, F1 controls."
+            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n--weather clear|cloudy|foggy|rain|thunderstorm  --weather-hold  --weather-cycle\n--weather-transition-to STATE (visual tests)  --cloud-quality half|quarter\n\nWASD move, RMB look, F fly, 1–3 bookmarks, arrows wind, N next weather, P hold weather, Space pause, F1 controls."
         );
         return;
     }
@@ -55,6 +58,7 @@ fn main() {
         capture: args.iter().any(|a| a == "--capture"),
         ..default()
     })
+    .insert_resource(weather::WeatherState::parse(&args))
     .insert_resource(Time::<Fixed>::from_hz(60.0))
     .insert_resource(wind::WindSettings::preset(preset))
     .init_resource::<wind::WindClock>()
@@ -78,6 +82,11 @@ fn main() {
     )
     .add_plugins(capture::CapturePlugin)
     .add_plugins((
+        weather::WeatherPlugin,
+        rain::RainPlugin,
+        MaterialPlugin::<weather::SurfaceMaterial>::default(),
+    ))
+    .add_plugins((
         MaterialPlugin::<foliage::FoliageMaterial>::default(),
         leaves::LeavesPlugin,
     ))
@@ -85,9 +94,12 @@ fn main() {
         Startup,
         (
             wind::setup,
+            camera::setup,
+            weather_render::setup,
+            weather::setup,
             foliage::setup,
             world::setup,
-            camera::setup,
+            rain::setup,
             leaves::setup,
         )
             .chain(),
@@ -98,7 +110,9 @@ fn main() {
             camera::controls,
             camera::automation,
             capture::update,
+            weather::update,
             wind::update,
+            weather_render::update,
             leaves::emitters,
             world::stream,
             camera::hud,
@@ -132,6 +146,9 @@ mod scene_tests {
         .init_asset::<ShaderBuffer>()
         .init_asset::<StandardMaterial>()
         .init_asset::<foliage::FoliageMaterial>()
+        .init_asset::<weather::SurfaceMaterial>()
+        .init_asset::<weather_render::CloudMaterial>()
+        .insert_resource(weather::WeatherState::new(weather::Weather::Clear))
         .init_resource::<wind::WindSettings>()
         .init_resource::<wind::WindClock>()
         .init_resource::<world::Streaming>()
@@ -141,9 +158,10 @@ mod scene_tests {
             Startup,
             (
                 wind::setup,
+                camera::setup,
+                weather_render::setup,
                 foliage::setup,
                 world::setup,
-                camera::setup,
                 leaves::setup,
             )
                 .chain(),

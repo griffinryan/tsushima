@@ -17,7 +17,7 @@ use bevy::{
 use std::collections::{HashMap, HashSet};
 
 #[derive(Resource)]
-pub struct TerrainMaterial(pub Handle<StandardMaterial>);
+pub struct TerrainMaterial(pub Handle<crate::weather::SurfaceMaterial>);
 #[derive(Resource)]
 pub struct Trees(pub Vec<TreePlacement>);
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
@@ -56,15 +56,22 @@ fn key_center(k: Key) -> Vec2 {
 pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<crate::weather::SurfaceMaterial>>,
+    weather: Res<crate::weather_render::WeatherGpu>,
     assets: Res<FoliageAssets>,
 ) {
-    let terrain = materials.add(StandardMaterial {
-        perceptual_roughness: 1.0,
-        reflectance: 0.1,
-        double_sided: true,
-        cull_mode: None,
-        ..default()
+    let terrain = materials.add(crate::weather::SurfaceMaterial {
+        base: StandardMaterial {
+            perceptual_roughness: 1.0,
+            reflectance: 0.1,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        },
+        extension: crate::weather::Surface {
+            weather: weather.buffer.clone(),
+            cloud_shadows: weather.shadows.clone(),
+        },
     });
     commands.spawn((
         Name::new("Always-resident landscape"),
@@ -128,6 +135,7 @@ pub fn stream(
     assets: Res<FoliageAssets>,
     terrain_mat: Res<TerrainMaterial>,
     wind: Res<WindBuffer>,
+    weather: Res<crate::weather_render::WeatherGpu>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<FoliageMaterial>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
@@ -228,6 +236,7 @@ pub fn stream(
             Built::Grass(data) => {
                 let Key::Grass(x, z) = k else { unreachable!() };
                 let mat = materials.add(foliage::material(
+                    &weather,
                     wind.0.clone(),
                     buffers.add(ShaderBuffer::from(data)),
                     0.0,

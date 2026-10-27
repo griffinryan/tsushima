@@ -3,6 +3,7 @@ use bevy::{prelude::*, render::storage::ShaderBuffer};
 
 #[derive(Resource, Clone)]
 pub struct WindSettings {
+    pub phase_correction: Vec2,
     pub angle: f32,
     pub speed: f32,
     pub gust: f32,
@@ -16,6 +17,7 @@ impl Default for WindSettings {
     fn default() -> Self {
         Self {
             angle: 0.65,
+            phase_correction: Vec2::ZERO,
             speed: 5.5,
             gust: 1.1,
             turbulence: 0.35,
@@ -29,6 +31,7 @@ impl Default for WindSettings {
 pub struct WindClock {
     pub seconds: f32,
     pub paused: bool,
+    pub displacement: Vec2,
 }
 #[derive(Resource)]
 pub struct WindBuffer(pub Handle<ShaderBuffer>);
@@ -80,7 +83,7 @@ pub fn noise(p: Vec2) -> f32 {
 }
 pub fn sample_wind(p: Vec3, t: f32, w: &WindSettings) -> Vec3 {
     let d = Vec2::new(w.angle.cos(), w.angle.sin());
-    let q = Vec2::new(p.x, p.z) - d * t * w.speed;
+    let q = Vec2::new(p.x, p.z) - d * t * w.speed - w.phase_correction;
     let broad = noise(q * 0.045) * 1.5;
     let fine = noise(q * 0.23 + Vec2::splat(19.7)) * w.turbulence;
     let strength = (1.0 + w.gust * broad).max(0.15);
@@ -96,14 +99,14 @@ pub fn setup(
         _handle: assets.load("shaders/wind.wgsl"),
     });
     commands.insert_resource(WindBuffer(
-        buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 5])),
+        buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 6])),
     ));
 }
 pub fn update(
     time: Res<Time>,
     visual: Option<Res<crate::capture::VisualTest>>,
     mut clock: ResMut<WindClock>,
-    settings: Res<WindSettings>,
+    mut settings: ResMut<WindSettings>,
     handle: Res<WindBuffer>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     camera: Single<&Transform, With<Explorer>>,
@@ -117,6 +120,8 @@ pub fn update(
     };
     clock.seconds += dt;
     let d = Vec2::new(settings.angle.cos(), settings.angle.sin());
+    clock.displacement += d * settings.speed * dt;
+    settings.phase_correction = clock.displacement - d * clock.seconds * settings.speed;
     if let Some(mut buffer) = buffers.get_mut(&handle.0) {
         buffer.set_data(vec![
             Vec4::new(d.x, d.y, settings.speed, clock.seconds),
@@ -124,12 +129,31 @@ pub fn update(
             camera.translation.extend(0.0),
             settings.response,
             Vec4::new(settings.flutter, 0.0, 0.0, 0.0),
+            Vec4::new(
+                settings.phase_correction.x,
+                settings.phase_correction.y,
+                0.,
+                0.,
+            ),
         ]);
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn integrated_phase_does_not_jump_when_speed_changes() {
+        let mut w = WindSettings::default();
+        let t = 93.0;
+        let d = Vec2::new(w.angle.cos(), w.angle.sin());
+        let displacement = d * t * w.speed;
+        let p = Vec3::new(24.0, 8.0, -15.0);
+        let before = sample_wind(p, t, &w) / w.speed;
+        w.speed = 8.0;
+        w.phase_correction = displacement - d * t * w.speed;
+        let after = sample_wind(p, t, &w) / w.speed;
+        assert!((before - after).length() < 0.00001);
+    }
     #[test]
     fn calm_is_zero() {
         let w = WindSettings {

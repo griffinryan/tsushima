@@ -153,3 +153,36 @@ fn foliage_depth_normal_compiles() {
         ],
     );
 }
+
+#[test]
+fn weather_shaders_compile() {
+    compile("assets/shaders/weather_compute.wgsl", &[]);
+    compile(
+        "assets/shaders/weather_composite.wgsl",
+        &["VERTEX_POSITIONS"],
+    );
+    compile(
+        "assets/shaders/weather_surface.wgsl",
+        &[
+            "VERTEX_POSITIONS",
+            "VERTEX_NORMALS",
+            "VERTEX_UVS_A",
+            "VERTEX_UVS_B",
+            "VERTEX_COLORS",
+            "VERTEX_OUTPUT_INSTANCE_INDEX",
+            "VISIBILITY_RANGE_DITHER",
+            "ENVIRONMENT_MAP",
+            "STANDARD_MATERIAL_DIFFUSE_TRANSMISSION",
+        ],
+    );
+    compile(
+        "assets/shaders/rain.wgsl",
+        &[
+            "VERTEX_POSITIONS",
+            "VERTEX_NORMALS",
+            "VERTEX_UVS_A",
+            "VERTEX_UVS_B",
+            "VERTEX_COLORS",
+        ],
+    );
+}

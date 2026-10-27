@@ -38,8 +38,8 @@ fn terrain_height(p: vec2<f32>) -> f32 {
         + 1.8 * sin(p.x * 0.041) * sin(p.y * 0.037)
         + 0.22 * sin(p.x * 0.19 + p.y * 0.13);
 }
-fn tree_bend(local:vec3<f32>, root:vec3<f32>, time:f32, direction:vec2<f32>, speed:f32, gust:f32, turbulence:f32, response:f32) -> vec3<f32> {
-    let w=sample_wind(root,time-0.35,direction,speed,gust,0.0);
+fn tree_bend(local:vec3<f32>, root:vec3<f32>, time:f32, direction:vec2<f32>, speed:f32, gust:f32, turbulence:f32, response:f32, correction:vec2<f32>) -> vec3<f32> {
+    let w=sample_wind(root-vec3(correction.x,0.,correction.y),time-0.35,direction,speed,gust,0.0);
     let axis=normalize(vec3(w.z,0.0,-w.x)+vec3(0.00001,0.0,0.0));
     let phase=root.x*0.13+root.z*0.17;
     let a=clamp(length(w)*0.016*response*(0.85+0.15*sin(time*1.1+phase)),0.0,0.20);

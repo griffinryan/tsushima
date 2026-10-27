@@ -25,8 +25,16 @@ pub struct Vegetation {
     pub fades: Vec4,
     #[uniform(105)]
     pub range: Vec4,
+    #[storage(106, read_only)]
+    pub weather: Handle<ShaderBuffer>,
+    #[texture(107)]
+    #[sampler(108)]
+    pub cloud_shadows: Handle<Image>,
 }
 impl MaterialExtension for Vegetation {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/weather_surface.wgsl".into()
+    }
     fn vertex_shader() -> ShaderRef {
         "shaders/vegetation.wgsl".into()
     }
@@ -49,6 +57,7 @@ pub const GRASS_RANGE: [f32; 2] = [135.0, 160.0];
 pub const PATCH: f32 = 16.0;
 
 pub fn material(
+    weather: &crate::weather_render::WeatherGpu,
     wind: Handle<ShaderBuffer>,
     instances: Handle<ShaderBuffer>,
     kind: f32,
@@ -65,6 +74,8 @@ pub fn material(
             ..default()
         },
         extension: Vegetation {
+            weather: weather.buffer.clone(),
+            cloud_shadows: weather.shadows.clone(),
             wind,
             instances,
             settings: Vec4::new(kind, lod, 0.0, 0.0),
@@ -81,11 +92,12 @@ pub fn setup(
     mut materials: ResMut<Assets<FoliageMaterial>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     wind: Res<WindBuffer>,
+    weather: Res<crate::weather_render::WeatherGpu>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let dummy = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 3]));
-    let bark = materials.add(material(wind.0.clone(), dummy.clone(), 2.0, 0.0));
-    let canopy = materials.add(material(wind.0.clone(), dummy.clone(), 1.0, 0.0));
+    let bark = materials.add(material(&weather, wind.0.clone(), dummy.clone(), 2.0, 0.0));
+    let canopy = materials.add(material(&weather, wind.0.clone(), dummy.clone(), 1.0, 0.0));
     let grass_meshes =
         std::array::from_fn(|lod| meshes.add(grass_template(GRASS_COUNTS[lod], [4, 3, 2][lod])));
     let mut tree_meshes = Vec::new();
@@ -94,7 +106,7 @@ pub fn setup(
     for variant in 0..6 {
         let (trunk, near) = tree(variant, 0);
         let (impostor, image) = crate::impostor::bake(&trunk, &near);
-        let mut mat = material(wind.0.clone(), dummy.clone(), 1.0, 2.0);
+        let mut mat = material(&weather, wind.0.clone(), dummy.clone(), 1.0, 2.0);
         mat.base.base_color_texture = Some(images.add(image));
         mat.base.alpha_mode = AlphaMode::Mask(0.4);
         impostor_materials.push(materials.add(mat));

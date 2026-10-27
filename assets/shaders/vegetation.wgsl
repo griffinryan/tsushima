@@ -30,7 +30,7 @@ fn vertex(v:Vertex)->VertexOutput {
         let seed_head=shape.w>0.975;
         if seed_head {blade.w*=1.65;}
         let root=mesh_functions::mesh_position_local_to_world(model,vec4(blade.xyz,1.0)).xyz;
-        let w=sample_wind(root,wind[0].w,wind[0].xy,wind[0].z,wind[1].x,wind[1].y);
+        let w=sample_wind(root-vec3(wind[5].x,0.,wind[5].y),wind[0].w,wind[0].xy,wind[0].z,wind[1].x,wind[1].y);
         let t=v.position.y;
         let distance_to_camera=distance(root.xz,wind[2].xz);
         let id=u32(v.uv_b.x);
@@ -65,18 +65,18 @@ fn vertex(v:Vertex)->VertexOutput {
         let root=model[3].xyz;
         var local=world.xyz-root;
         let original=local;
-        let w=sample_wind(root,wind[0].w-0.55,wind[0].xy,wind[0].z,wind[1].x,0.0);
+        let w=sample_wind(root-vec3(wind[5].x,0.,wind[5].y),wind[0].w-0.55,wind[0].xy,wind[0].z,wind[1].x,0.0);
         if settings.y<1.5 && v.uv.x>0.0 {
             let pivot=mesh_functions::mesh_position_local_to_world(model,vec4(0.25,v.uv.y,0.1,1.0)).xyz-root;
             local=pivot+branch_rotation(local-pivot,w,wind[0].w,v.uv.x*1.7,wind[3].w);
             n=branch_rotation(n,w,wind[0].w,v.uv.x*1.7,wind[3].w);
         }
-        let bend=tree_bend(local,root,wind[0].w,wind[0].xy,wind[0].z,wind[1].x,wind[1].y,wind[3].z);
+        let bend=tree_bend(local,root,wind[0].w,wind[0].xy,wind[0].z,wind[1].x,wind[1].y,wind[3].z,wind[5].xy);
         // Transform surface tangents, then cross them (inverse-transpose normal).
         let tangent_a=normalize(cross(n,select(vec3(0.0,1.0,0.0),vec3(1.0,0.0,0.0),abs(n.y)>0.9)));
         let tangent_b=cross(n,tangent_a);
-        let da=tree_bend(local+tangent_a*0.01,root,wind[0].w,wind[0].xy,wind[0].z,wind[1].x,wind[1].y,wind[3].z);
-        let db=tree_bend(local+tangent_b*0.01,root,wind[0].w,wind[0].xy,wind[0].z,wind[1].x,wind[1].y,wind[3].z);
+        let da=tree_bend(local+tangent_a*0.01,root,wind[0].w,wind[0].xy,wind[0].z,wind[1].x,wind[1].y,wind[3].z,wind[5].xy);
+        let db=tree_bend(local+tangent_b*0.01,root,wind[0].w,wind[0].xy,wind[0].z,wind[1].x,wind[1].y,wind[3].z,wind[5].xy);
         n=normalize(cross(tangent_a+(da-bend)*100.0,tangent_b+(db-bend)*100.0));
         world=vec4(root+local+bend,1.0);
         if settings.x<1.5 && settings.y<1.5 {

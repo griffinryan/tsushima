@@ -42,6 +42,7 @@ impl Plugin for LeavesPlugin {
 pub fn setup(
     mut commands: Commands,
     wind: Res<WindBuffer>,
+    weather: Res<crate::weather_render::WeatherGpu>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<FoliageMaterial>>,
@@ -76,6 +77,9 @@ pub fn setup(
             |event: On<ReadbackComplete>,
              mut commands: Commands,
              mut options: ResMut<crate::camera::RunOptions>| {
+                if options.gpu_verified {
+                    return;
+                }
                 let data: Vec<Vec4> = event.to_shader_type();
                 if data.len() < 12 || data[11].w != 1.0 {
                     return;
@@ -85,6 +89,7 @@ pub fn setup(
                     let name = ["calm", "cinematic", "strong"][i % 3];
                     let mut settings = crate::wind::WindSettings::preset(name);
                     settings.angle = 0.65 + i as f32 * 0.7;
+                    settings.phase_correction = Vec2::new(i as f32 * 13.7, -(i as f32) * 7.1);
                     let expected = crate::wind::sample_wind(p, 3.0 + i as f32 * 2.1, &settings);
                     assert!(
                         (data[i * 2].truncate() - expected).length() < 0.003,
@@ -102,6 +107,7 @@ pub fn setup(
         );
     let emitters = buffers.add(ShaderBuffer::from(vec![Vec4::new(0.0, 0.0, 0.0, -1.0); 32]));
     let mat = materials.add(foliage::material(
+        &weather,
         wind.0.clone(),
         particles.clone(),
         3.0,
