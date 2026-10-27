@@ -94,3 +94,74 @@ than GPU-generated indirect grass. Procedural seed heads are simple geometric
 silhouettes, not authored pampas tufts. Very distant fields use the existing
 terrain material. Full fluid simulation, character displacement, TAA motion
 vectors and a multi-view tree impostor atlas remain outside this change.
+
+
+## Weather revision: Metal validation
+
+Validated on Apple M3 Pro / macOS 27.0.1 / Metal at 1920 × 1080, default half-resolution
+clouds and full grass quality. `cargo test --offline` passes 18 CPU/scene tests and
+five shader-composition tests, and Clippy passes with warnings denied. Native GPU
+smoke runs complete 720 frames with wind/terrain parity, including nonzero wind
+phase corrections. The final smoke log is `captures/weather-review/smoke.log`.
+
+The [weather gallery](../captures/weather-review/index.html) contains all five
+presets at meadow, grove, and vista, plus all five adjacent cycle transitions.
+The [contact sheet](../captures/weather-review/contact.png) has one row per preset
+(clear, cloudy, foggy, rain, thunderstorm) and columns meadow, grove, vista.
+Transitions hold for two seconds, blend for five, and hold for three; the diagnostic
+clips contain 100 frames at 10 fps. These are sampled review clips, not 60-fps video.
+
+Storm-to-clear was captured twice: 98/100 PNGs matched byte-for-byte. The two other
+frames differed in just three color-channel values total, by at most 2/255. This
+supports repeatable progression, with tiny raster rounding differences; it does
+not establish universal bit identity.
+
+### Capture pauses versus real-time transitions
+
+The user noticed pronounced live-window stutters during transition recording.
+Visual capture intentionally sets simulation delta to zero while each screenshot
+is read back and written to disk. That window is an offline capture preview, not
+a real-time performance measurement. The renderer now also accepts scheduled
+transitions outside capture mode and provides `--benchmark-stationary` with
+separate initial/transition/settled timing reports. Benchmark transitions begin
+after five simulation seconds to leave time for startup; normal/visual transitions
+begin after two.
+
+Uncaptured stationary 15-second runs, with the first three wall-clock seconds
+excluded, produced:
+
+| Transition | Initial median | Blend median | Blend p95 | Blend max | Settled median | Blend frames >50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Clear → thunderstorm | 19.79 ms | 20.37 ms | 38.42 ms | 43.03 ms | 20.32 ms | 0 |
+| Thunderstorm → clear | 20.51 ms | 20.15 ms | 38.64 ms | 43.49 ms | 19.54 ms | 0 |
+| Clear → cloudy | 19.18 ms | 19.84 ms | 38.88 ms | 42.20 ms | 20.85 ms | 0 |
+
+Logs: `captures/weather-review/live-*.log`. These short tests found no
+transition-specific hitch spike. They **do not meet a consistent 60-fps target**:
+median is about 20 ms and p95 about 39 ms, including the established scene cost.
+They also do not exclude hitches on other hardware or during longer traversals.
+
+Separate uncaptured traversal samples:
+
+| Weather | Median | p95 | Max | Peak resident patches |
+| --- | ---: | ---: | ---: | ---: |
+| Clear | 19.03 ms | 36.45 ms | 42.15 ms | 443 |
+| Thunderstorm | 19.76 ms | 37.76 ms | 42.46 ms | 443 |
+
+Logs: `captures/weather-review/benchmark-*.log`. The prior foliage benchmark is
+historical context rather than a controlled before/after performance comparison.
+Windows/Vulkan and DX12 remain unmeasured. Quarter-resolution clouds are available,
+but the numbers above all use the default half-resolution setting.
+
+### Visual review and limits
+
+The preset sheet shows distinct warm clear light, diffuse cloud cover, fog depth,
+and cool wet storm shading. Review led to correcting a dark horizon band,
+reducing stacked fog extinction, and compositing clouds before rain with per-sample
+MSAA depth tests. Wet materials and cloud shadows share state across terrain,
+near vegetation, and impostors. Existing coarse distant geometry and tree/grass
+silhouettes remain visible limitations of the original scene.
+
+Cloud lighting and environment-map convolution are approximations; this is not
+visual or algorithmic parity with Ghost of Tsushima. There is no rain occlusion
+beneath tree canopies, puddle accumulation, or weather audio in this implementation.

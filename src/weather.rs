@@ -100,8 +100,9 @@ pub struct WeatherState {
     pub wind_locked: bool,
     manual_wind: bool,
     pub quarter: bool,
-    capture_target: Option<Weather>,
-    capture_started: bool,
+    scheduled_target: Option<Weather>,
+    scheduled_started: bool,
+    scheduled_delay: f32,
 }
 impl WeatherState {
     pub fn parse(args: &[String]) -> Self {
@@ -124,12 +125,13 @@ impl WeatherState {
             "quarter" => true,
             _ => panic!("cloud quality must be half or quarter"),
         };
-        state.capture_target = value("--weather-transition-to").map(|s| Weather::parse(s));
-        assert!(
-            state.capture_target.is_none() || capture,
-            "--weather-transition-to requires --visual-test"
-        );
-        if state.capture_target.is_some() {
+        state.scheduled_target = value("--weather-transition-to").map(|s| Weather::parse(s));
+        state.scheduled_delay = if args.iter().any(|a| a == "--benchmark") {
+            5.
+        } else {
+            2.
+        };
+        if state.scheduled_target.is_some() {
             state.automatic = false;
         }
         state
@@ -148,8 +150,9 @@ impl WeatherState {
             wind_locked: false,
             manual_wind: false,
             quarter: false,
-            capture_target: None,
-            capture_started: false,
+            scheduled_target: None,
+            scheduled_started: false,
+            scheduled_delay: 2.,
         }
     }
     pub fn select(&mut self, target: Weather) {
@@ -159,17 +162,26 @@ impl WeatherState {
         self.hold = 0.;
         self.manual_wind = false;
     }
+    pub fn benchmark_phase(&self) -> usize {
+        if self.blend < 5. {
+            1
+        } else if self.scheduled_started {
+            2
+        } else {
+            0
+        }
+    }
     pub fn tick(&mut self, dt: f32) {
         if dt <= 0. {
             return;
         }
         self.seconds += dt;
-        if !self.capture_started
-            && self.seconds >= 2.
-            && let Some(target) = self.capture_target
+        if !self.scheduled_started
+            && self.seconds >= self.scheduled_delay
+            && let Some(target) = self.scheduled_target
         {
             self.select(target);
-            self.capture_started = true;
+            self.scheduled_started = true;
         }
         if self.blend < 5. {
             self.blend = (self.blend + dt).min(5.);

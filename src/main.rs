@@ -18,7 +18,7 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n--weather clear|cloudy|foggy|rain|thunderstorm  --weather-hold  --weather-cycle\n--weather-transition-to STATE (visual tests)  --cloud-quality half|quarter\n\nWASD move, RMB look, F fly, 1–3 bookmarks, arrows wind, N next weather, P hold weather, Space pause, F1 controls."
+            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n--weather clear|cloudy|foggy|rain|thunderstorm  --weather-hold  --weather-cycle\n--weather-transition-to STATE (2s delay; 5s in benchmarks)  --cloud-quality half|quarter\n--benchmark-stationary  Hold camera still to isolate transition timing\n\nWASD move, RMB look, F fly, 1–3 bookmarks, arrows wind, N next weather, P hold weather, Space pause, F1 controls."
         );
         return;
     }
@@ -55,6 +55,7 @@ fn main() {
         smoke: args.iter().any(|a| a == "--smoke"),
         benchmark: args.iter().any(|a| a == "--benchmark"),
         benchmark_seconds,
+        benchmark_stationary: args.iter().any(|a| a == "--benchmark-stationary"),
         capture: args.iter().any(|a| a == "--capture"),
         ..default()
     })

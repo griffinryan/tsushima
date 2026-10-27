@@ -32,6 +32,8 @@ pub struct RunOptions {
     pub gpu_verified: bool,
     pub benchmark: bool,
     pub benchmark_seconds: f32,
+    pub benchmark_stationary: bool,
+    pub phase_samples: [Vec<f32>; 3],
     pub capture: bool,
     pub frames: u32,
     pub samples: Vec<f32>,
@@ -352,6 +354,7 @@ pub fn debug_view(
     }
 }
 pub fn automation(
+    weather: Res<crate::weather::WeatherState>,
     mut options: ResMut<RunOptions>,
     time: Res<Time>,
     mut commands: Commands,
@@ -361,20 +364,23 @@ pub fn automation(
 ) {
     options.frames += 1;
     if options.benchmark {
-        let t = time.elapsed_secs() * 0.035;
-        let p = Vec3::new(
-            t.sin() * 700.0,
-            terrain::height(t.sin() * 700.0, t.cos() * 700.0) + 12.0,
-            t.cos() * 700.0,
-        );
-        camera.0.translation = p;
-        camera.0.look_at(Vec3::new(0.0, 12.0, 0.0), Vec3::Y);
-        let (y, p, _) = camera.0.rotation.to_euler(EulerRot::YXZ);
-        camera.1.yaw = y;
-        camera.1.pitch = p;
-        camera.1.flying = true;
+        if !options.benchmark_stationary {
+            let t = time.elapsed_secs() * 0.035;
+            let p = Vec3::new(
+                t.sin() * 700.0,
+                terrain::height(t.sin() * 700.0, t.cos() * 700.0) + 12.0,
+                t.cos() * 700.0,
+            );
+            camera.0.translation = p;
+            camera.0.look_at(Vec3::new(0.0, 12.0, 0.0), Vec3::Y);
+            let (y, p, _) = camera.0.rotation.to_euler(EulerRot::YXZ);
+            camera.1.yaw = y;
+            camera.1.pitch = p;
+            camera.1.flying = true;
+        }
         if time.elapsed_secs() > 3.0 {
             options.samples.push(time.delta_secs() * 1000.0);
+            options.phase_samples[weather.benchmark_phase()].push(time.delta_secs() * 1000.0);
         }
     }
     if options.capture && options.frames == 600 {
@@ -395,6 +401,25 @@ pub fn automation(
                 options.samples[n * 95 / 100],
                 options.samples[n - 1],
                 streaming.peak_resident
+            );
+        }
+        for (label, samples) in ["initial", "transition", "settled"]
+            .into_iter()
+            .zip(&mut options.phase_samples)
+        {
+            if samples.is_empty() {
+                continue;
+            }
+            samples.sort_by(f32::total_cmp);
+            let n = samples.len();
+            info!(
+                "BENCHMARK phase={} samples={} median={:.2}ms p95={:.2}ms max={:.2}ms over50ms={}",
+                label,
+                n,
+                samples[n / 2],
+                samples[n * 95 / 100],
+                samples[n - 1],
+                samples.iter().filter(|v| **v > 50.).count()
             );
         }
         assert!(

@@ -88,8 +88,8 @@ working graphics adapter and permission to launch a native window, but not scree
 recording permission. Streaming and GPU parity must finish before the warm-up
 fence opens. The wind/leaf clock starts at zero and advances in 1/60-second steps;
 it stops while each screenshot is saved. Capture mode fixes the stochastic lighting
-seed without changing the engine frame counter used for culling. Captures are deterministic on the same
-backend/settings, not promised bit-identical across GPU vendors. PNG sequences
+seed without changing the engine frame counter used for culling. Capture simulation is deterministic on the same backend/settings; tiny raster
+rounding differences may remain. Cross-vendor image identity is not promised. PNG sequences
 can consume several gigabytes; retain them when investigating individual frames.
 
 For a single raw sequence without FFmpeg:
@@ -143,3 +143,21 @@ The atmosphere remains Bevy's sky; environment lighting uses a cheaper analytic
 sky approximation and sampled cloud radiance. Fog volumes add low mist to distance
 haze. Rain is a bounded analytic GPU pool with terrain impacts and splash rings.
 Snow, audio, puddles, and regional weather fronts are not simulated.
+
+### Watching transitions versus capturing them
+
+The native window in `--visual-test` intentionally pauses simulation while each
+PNG is saved. Its wall-clock playback can stutter even when the saved simulation
+sequence is continuous. Inspect exported video at its capture frame rate, and
+use uncaptured runs to judge real-time smoothness:
+
+```sh
+cargo run --release -- --weather clear --weather-transition-to thunderstorm
+cargo run --release -- --benchmark --benchmark-stationary \
+  --weather clear --weather-transition-to thunderstorm
+```
+
+A scheduled transition starts after two simulation seconds normally, or five
+seconds in benchmark mode to leave a warm-up interval. Stationary benchmarks
+report initial, transition, and settled frame-time distributions separately,
+including the number of frames above 50 ms. They do not save screenshots.
