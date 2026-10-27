@@ -388,3 +388,43 @@ six-axis sunlight visibility. It does not model moving indirect shadows, multipl
 bounces, or local specular reflections. Probe publication currently uploads the
 entire fixed transfer buffer; traversal performance must be considered separately
 from settled views. Cross-vendor GPU validation remains outstanding.
+
+### Final motion and runtime checks
+
+- `captures/ethereal-final-path-storm/woodland.mp4`: 12 seconds of path travel,
+  accelerated time, and clear-to-thunderstorm transition. The corrected flash
+  preserves scene detail.
+- `captures/ethereal-final-sunrise/grove.mp4`: eight seconds of accelerated cloudy
+  sunrise. Exposure overshoot is resolved; a brief brightness dip remains at the
+  existing single-source sun/moon handoff.
+- `captures/ethereal-final-probe-check/woodland/000000.png`: final shader check
+  after expanding the SH accumulators into explicit coefficients.
+- `captures/ethereal-verified-smoke.log`: 720 frames, 441 generated patches,
+  completed wind/terrain and cloud GPU checks, and no pending transport work.
+
+### Frame cost
+
+Uncaptured runs use held clear weather at 16:00. Stationary runs last 20 seconds;
+the traversal lasts 30 seconds. The existing three-second warmup is excluded, but
+remaining streaming can still contribute. These are whole-frame measurements,
+not isolated GPU pass timings.
+
+| Look / workload | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: |
+| Baseline meadow | 22.43 ms | 28.10 ms | 43.19 ms |
+| Ethereal meadow | 41.27 ms | 53.96 ms | 59.12 ms |
+| Baseline woodland | 41.66 ms | 50.66 ms | 58.98 ms |
+| Ethereal woodland | 58.36 ms | 67.52 ms | 74.87 ms |
+| Ethereal traversal | 41.83 ms | 62.43 ms | 91.31 ms |
+
+Baseline logs are `captures/ethereal-benchmark-baseline-{meadow,woodland}.log`;
+final ethereal logs are
+`captures/ethereal-probe-optimized-{meadow,woodland,streaming}.log`.
+Stationary runs peak at 441 patches and traversal at 442. Traversal ends at
+transport generation 160, with six queued tasks and two uploads in its last frame,
+within the eight-task/two-upload limits.
+
+The new look reaches approximately 24 fps in the meadow and 17 fps in woodland
+on this machine. It does not meet the 60 fps target. Further work should measure
+per-pass GPU cost and replace whole-buffer probe publication with partial updates;
+the baseline remains available for reproducible comparisons.
