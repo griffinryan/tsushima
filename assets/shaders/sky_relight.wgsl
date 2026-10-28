@@ -5,12 +5,23 @@
 @group(0) @binding(4) var<storage,read> weather:array<vec4<f32>>;
 @group(0) @binding(5) var cloud_shadows:texture_2d<f32>;
 fn basis(n:vec3<f32>)->array<f32,9>{return array<f32,9>(0.282095,0.488603*n.y,0.488603*n.z,0.488603*n.x,1.092548*n.x*n.y,1.092548*n.y*n.z,0.315392*(3.*n.z*n.z-1.),1.092548*n.x*n.z,0.546274*(n.x*n.x-n.y*n.y));}
+var<workgroup> sample_direction:array<vec3<f32>,64>;
+var<workgroup> sample_radiance:array<vec3<f32>,64>;
 @compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) id:vec3<u32>){
+fn main(@builtin(global_invocation_id) id:vec3<u32>, @builtin(local_invocation_index) lane:u32){
  let streamed=visibility[0].w == -1234.;
- if id.x>=select(2883u,31104u,streamed) {return;}
- if streamed && visibility[1u+id.x/243u].z<0.5 {return;}
- let offset=select(id.x*3u,1153u+id.x*44u,streamed);
+ // Every lane participates before any bounds return. Directions and sky samples
+ // are identical for all probes and shared once per workgroup.
+ let sy=1.-2.*(f32(lane)+0.5)/64.;let angle=f32(lane)*2.3999631;
+ let direction=vec3(cos(angle)*sqrt(1.-sy*sy),sy,sin(angle)*sqrt(1.-sy*sy));
+ sample_direction[lane]=direction;
+ sample_radiance[lane]=textureSampleLevel(sky,sky_sampler,vec3(direction.xy,-direction.z),1.).rgb;
+ if sy<0. && !streamed {sample_radiance[lane]=textureSampleLevel(sky,sky_sampler,vec3(0.,1.,0.),4.).rgb*vec3(0.12,0.10,0.065);}
+ workgroupBarrier();
+ if id.x>=select(2883u,u32(visibility[0].y)*243u,streamed) {return;}
+ var probe_index=id.x;
+ if streamed {probe_index=u32(visibility[129u+id.x/243u].y)*243u+id.x%243u;}
+ let offset=select(probe_index*3u,1153u+probe_index*44u,streamed);
  let a=visibility[offset];let b=visibility[offset+1u];let c=visibility[offset+2u];
 // Named accumulators avoid dynamically indexed per-thread arrays on Metal.
  var r0=vec3(0.);
@@ -24,12 +35,12 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>){
  var r8=vec3(0.);
 
  for(var j=0u;j<64u;j+=1u){
-  let y=1.-2.*(f32(j)+0.5)/64.;let angle=f32(j)*2.3999631;let n=vec3(cos(angle)*sqrt(1.-y*y),y,sin(angle)*sqrt(1.-y*y));let sh=basis(n);
+  let n=sample_direction[j];let y=n.y;let sh=basis(n);
   let visible=a.x*sh[0]+a.y*sh[1]+a.z*sh[2]+a.w*sh[3]+b.x*sh[4]+b.y*sh[5]+b.z*sh[6]+b.w*sh[7]+c.x*sh[8];
   // Bounded warm ground bounce; this is not baked multi-bounce transport.
-  var radiance=textureSampleLevel(sky,sky_sampler,vec3(n.xy,-n.z),1.).rgb*clamp(visible,0.,1.);
+  var radiance=sample_radiance[j]*clamp(visible,0.,1.);
   if y<0. && streamed {radiance=vec3(0.);}
-  if y<0. && !streamed {radiance=textureSampleLevel(sky,sky_sampler,vec3(0.,1.,0.),4.).rgb*vec3(0.12,0.10,0.065)*clamp(a.x/1.77245,0.05,1.);}
+  if y<0. && !streamed {radiance=sample_radiance[j]*clamp(a.x/1.77245,0.05,1.);}
   r0+=radiance*sh[0]*(12.566371/64.);
   r1+=radiance*sh[1]*(12.566371/64.);
   r2+=radiance*sh[2]*(12.566371/64.);
@@ -64,13 +75,13 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>){
    r8+=incoming*normal.w*sh[8];
   }
  }
- irradiance[id.x*9u+0u]=vec4(r0*1.,1.);
- irradiance[id.x*9u+1u]=vec4(r1*(2./3.),1.);
- irradiance[id.x*9u+2u]=vec4(r2*(2./3.),1.);
- irradiance[id.x*9u+3u]=vec4(r3*(2./3.),1.);
- irradiance[id.x*9u+4u]=vec4(r4*0.25,1.);
- irradiance[id.x*9u+5u]=vec4(r5*0.25,1.);
- irradiance[id.x*9u+6u]=vec4(r6*0.25,1.);
- irradiance[id.x*9u+7u]=vec4(r7*0.25,1.);
- irradiance[id.x*9u+8u]=vec4(r8*0.25,1.);
+ irradiance[probe_index*9u+0u]=vec4(r0*1.,1.);
+ irradiance[probe_index*9u+1u]=vec4(r1*(2./3.),1.);
+ irradiance[probe_index*9u+2u]=vec4(r2*(2./3.),1.);
+ irradiance[probe_index*9u+3u]=vec4(r3*(2./3.),1.);
+ irradiance[probe_index*9u+4u]=vec4(r4*0.25,1.);
+ irradiance[probe_index*9u+5u]=vec4(r5*0.25,1.);
+ irradiance[probe_index*9u+6u]=vec4(r6*0.25,1.);
+ irradiance[probe_index*9u+7u]=vec4(r7*0.25,1.);
+ irradiance[probe_index*9u+8u]=vec4(r8*0.25,1.);
 }

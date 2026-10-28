@@ -133,6 +133,15 @@ struct Proxy {
     optical: f32,
     albedo: Vec3,
 }
+impl Proxy {
+    // Conservative sphere around the ellipsoid. Retain original proxy order and
+    // exact narrow-phase arithmetic; the margin covers floating-point roundoff.
+    fn may_intersect(&self, p: Vec3, n: Vec3, end: f32) -> bool {
+        let delta = self.center - p;
+        let t = (delta.dot(n) / n.length_squared().max(1e-20)).clamp(0., end);
+        (delta - n * t).length_squared() <= (self.radius.max_element() + 0.01).powi(2)
+    }
+}
 struct Scene {
     proxies: Vec<Proxy>,
 }
@@ -140,8 +149,10 @@ impl Scene {
     fn new(key: IVec2) -> Self {
         let center = (key.as_vec2() + Vec2::splat(0.5)) * 64.;
         let mut proxies = Vec::new();
-        for t in foliage::tree_placements()
-            .into_iter()
+        static TREES: std::sync::OnceLock<Vec<foliage::TreePlacement>> = std::sync::OnceLock::new();
+        for t in TREES
+            .get_or_init(foliage::tree_placements)
+            .iter()
             .filter(|t| t.position.xz().distance(center) < 240.)
         {
             let tall = if t.variant >= 6 { 1.9 } else { 1. };
@@ -173,8 +184,17 @@ impl Scene {
         Self { proxies }
     }
     fn visibility(&self, p: Vec3, n: Vec3) -> f32 {
+        for distance in [2., 4., 8., 16., 32., 64., 128.] {
+            let q = p + n * distance;
+            if q.y < terrain::height(q.x, q.z) {
+                return 0.;
+            }
+        }
         let mut optical = 0.;
         for proxy in &self.proxies {
+            if !proxy.may_intersect(p, n, 128.) {
+                continue;
+            }
             let o = (p - proxy.center) / proxy.radius;
             let d = n / proxy.radius;
             let a = d.length_squared();
@@ -186,18 +206,15 @@ impl Scene {
                 optical += (hi - lo).max(0.) * proxy.optical;
             }
         }
-        for distance in [2., 4., 8., 16., 32., 64., 128.] {
-            let q = p + n * distance;
-            if q.y < terrain::height(q.x, q.z) {
-                return 0.;
-            }
-        }
         (-optical).exp()
     }
     fn hit(&self, p: Vec3, n: Vec3) -> Option<(Vec3, Vec3, Vec3)> {
         let mut nearest = 128.;
         let mut hit = None;
         for proxy in &self.proxies {
+            if !proxy.may_intersect(p, n, 128.) {
+                continue;
+            }
             let o = (p - proxy.center) / proxy.radius;
             let d = n / proxy.radius;
             let a = d.length_squared();
@@ -345,5 +362,52 @@ mod streamed_tests {
             }
         }
         assert!(hits > 0);
+    }
+}
+
+#[cfg(test)]
+mod broad_phase_tests {
+    use super::*;
+    #[test]
+    fn conservative_rejection_preserves_visibility_in_dense_woodland() {
+        let scene = Scene::new(IVec2::new(4, -4));
+        for height in [1.5, 10., 30.] {
+            for x in [280., 300., 320.] {
+                let p = Vec3::new(x, terrain::height(x, -250.) + height, -250.);
+                for j in 0..64 {
+                    let y = 1. - 2. * (j as f32 + 0.5) / 64.;
+                    let angle = j as f32 * 2.3999631;
+                    let n = Vec3::new(
+                        angle.cos() * (1. - y * y).sqrt(),
+                        y,
+                        angle.sin() * (1. - y * y).sqrt(),
+                    );
+                    let mut optical = 0.;
+                    for proxy in &scene.proxies {
+                        let o = (p - proxy.center) / proxy.radius;
+                        let d = n / proxy.radius;
+                        let a = d.length_squared();
+                        let b = o.dot(d);
+                        let disc = b * b - a * (o.length_squared() - 1.);
+                        if disc > 0. {
+                            let lo = ((-b - disc.sqrt()) / a).clamp(0., 128.);
+                            let hi = ((-b + disc.sqrt()) / a).clamp(0., 128.);
+                            optical += (hi - lo).max(0.) * proxy.optical;
+                            if hi > lo {
+                                assert!(proxy.may_intersect(p, n, 128.));
+                            }
+                        }
+                    }
+                    let blocked = [2., 4., 8., 16., 32., 64., 128.]
+                        .into_iter()
+                        .any(|distance| {
+                            let q = p + n * distance;
+                            q.y < terrain::height(q.x, q.z)
+                        });
+                    let reference = if blocked { 0. } else { (-optical).exp() };
+                    assert_eq!(scene.visibility(p, n), reference);
+                }
+            }
+        }
     }
 }

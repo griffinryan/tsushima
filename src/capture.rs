@@ -157,7 +157,10 @@ pub fn update(
     if !test.started {
         clock.seconds = 0.0;
         clock.displacement = Vec2::ZERO;
-        if streaming.counts().1 == 0
+        if gpu
+            .pipelines_ready
+            .load(std::sync::atomic::Ordering::Acquire)
+            && streaming.counts().1 == 0
             && streaming.counts().0 > 100
             && streaming.completed == test.last_completed
             && (!look.ethereal

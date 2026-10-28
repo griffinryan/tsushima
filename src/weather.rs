@@ -190,6 +190,7 @@ pub fn setup(mut commands: Commands, sun: Single<Entity, With<DirectionalLight>>
 }
 
 pub fn update(
+    options: Res<crate::camera::RunOptions>,
     time: Res<Time>,
     visual: Option<Res<crate::capture::VisualTest>>,
     clock: Res<WindClock>,
@@ -221,7 +222,7 @@ pub fn update(
     }
     let dt = visual.as_ref().map_or_else(
         || {
-            if clock.paused {
+            if clock.paused || (options.benchmark && options.benchmark_start.is_none()) {
                 0.
             } else {
                 time.delta_secs().min(0.1)

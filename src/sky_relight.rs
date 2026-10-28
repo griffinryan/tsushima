@@ -33,7 +33,10 @@ struct Pipeline {
     id: CachedComputePipelineId,
 }
 #[derive(Resource)]
-struct Binding(BindGroup);
+struct Binding {
+    bind: BindGroup,
+    resources: (BufferId, BufferId, TextureViewId, BufferId, TextureViewId),
+}
 fn init(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCache>) {
     let layout = BindGroupLayoutDescriptor::new(
         "sky relighting",
@@ -64,6 +67,7 @@ fn prepare(
     pipeline: Res<Pipeline>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    old: Option<Res<Binding>>,
     buffers: Res<RenderAssets<GpuShaderBuffer>>,
     images: Res<RenderAssets<GpuImage>>,
 ) {
@@ -79,40 +83,72 @@ fn prepare(
     ) else {
         return;
     };
-    commands.insert_resource(Binding(device.create_bind_group(
-        "sky relighting",
-        &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((
-            visibility.buffer.as_entire_binding(),
-            irradiance.buffer.as_entire_binding(),
-            &sky.texture_view,
-            &sky.sampler,
-            weather.buffer.as_entire_binding(),
-            &shadows.texture_view,
-        )),
-    )));
+    let resources = (
+        visibility.buffer.id(),
+        irradiance.buffer.id(),
+        sky.texture_view.id(),
+        weather.buffer.id(),
+        shadows.texture_view.id(),
+    );
+    if old.is_some_and(|old| old.resources == resources) {
+        return;
+    }
+    commands.insert_resource(Binding {
+        resources,
+        bind: device.create_bind_group(
+            "sky relighting",
+            &cache.get_bind_group_layout(&pipeline.layout),
+            &BindGroupEntries::sequential((
+                visibility.buffer.as_entire_binding(),
+                irradiance.buffer.as_entire_binding(),
+                &sky.texture_view,
+                &sky.sampler,
+                weather.buffer.as_entire_binding(),
+                &shadows.texture_view,
+            )),
+        ),
+    });
 }
 fn compute(
+    profile: Res<crate::gpu_profile::GpuProfile>,
     gpu: Res<WeatherGpu>,
     mut ctx: RenderContext,
     pipeline: Res<Pipeline>,
     cache: Res<PipelineCache>,
     binding: Option<Res<Binding>>,
 ) {
+    if profile.skip("probes") {
+        gpu.probes_ready.store(
+            gpu.uploads
+                .uploaded_generation
+                .load(std::sync::atomic::Ordering::Acquire),
+            std::sync::atomic::Ordering::Release,
+        );
+        return;
+    }
     let (Some(pipeline), Some(binding)) = (cache.get_compute_pipeline(pipeline.id), binding) else {
         return;
     };
     let mut pass = ctx
         .command_encoder()
-        .begin_compute_pass(&ComputePassDescriptor::default());
+        .begin_compute_pass(&ComputePassDescriptor {
+            label: Some("probe_relight"),
+            timestamp_writes: profile.compute("probe_relight"),
+        });
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &binding.0, &[]);
+    pass.set_bind_group(0, &binding.bind, &[]);
     let count = if gpu.streamed {
-        (crate::sky_visibility::SLOTS * crate::sky_visibility::PROBES) as u32
+        gpu.uploads
+            .active_probes
+            .load(std::sync::atomic::Ordering::Acquire)
     } else {
         31 * 31 * 3
     };
     pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
-    gpu.probes_ready
-        .store(gpu.generation, std::sync::atomic::Ordering::Release);
+    gpu.probes_ready.store(
+        gpu.uploads
+            .uploaded_generation
+            .load(std::sync::atomic::Ordering::Acquire),
+        std::sync::atomic::Ordering::Release,
+    );
 }

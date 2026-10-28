@@ -443,3 +443,115 @@ The new look reaches approximately 24 fps in the meadow and 17 fps in woodland
 on this machine. It does not meet the 60 fps target. Further work should measure
 per-pass GPU cost and replace whole-buffer probe publication with partial updates;
 the baseline remains available for reproducible comparisons.
+
+
+## 60 fps performance work — 2026-10-27 (UTC logs October 28)
+
+**The consistent-60-fps milestone remains open.** The acceptance target is now
+native 1920×1080 with p95 ≤16.67 ms on the M3 Pro, including traversal and weather
+transitions. Windows/RTX 3060 performance remains unverified.
+
+### Implemented and checked
+
+- Persistent, coalesced partial transport uploads; resident-only relighting with
+  shared sky samples; shared material query metadata and explicit coefficient reads.
+- One per-frame environment radiance field reused by specular/diffuse filters;
+  cached haze prefix integration. No temporal history, density reduction, resolution
+  reduction, or change to the ethereal color/exposure controls.
+- Conservative CPU bake rejection, invisible-blade deformation rejection, and
+  shadow-membership updates only on boundary crossings.
+- Wall-clock benchmark CSVs, startup/residency/pipeline fencing, continuous updates
+  regardless of window focus, per-phase distributions, and hitch counts. The final
+  harness requires a fixed minimum 30-second startup warm-up in addition to readiness.
+- Capability-checked asynchronous GPU pass-boundary timestamps and CPU preparation/
+  submission timings. Metal supports the custom timestamps on this adapter; Bevy's
+  ordinary GPU diagnostics can report zero for unsupported spans. CPU preparation
+  can include swapchain waiting. GPU spans overlap and must not be added together.
+- 33 Rust tests and eight shader-composition tests pass. Tests compare partial
+  publication to the full pool after teleports/slot reuse, verify shadow membership
+  across camera moves, and compare conservative visibility rejection against the
+  original exact intersection calculation. Clippy with warnings denied passes.
+
+### Visual evidence
+
+`captures/performance-before-matrix/` contains the fresh pre-optimization 64-case
+reference. `captures/performance-radiance-matrix/` contains all 64 cases with the
+shared radiance, query, relighting, upload, and haze changes. GPU wind/terrain and
+cloud parity checks pass during these captures. The woodland sheet and the worst
+numerical case (rainy meadow at dawn) were inspected against the reference.
+
+Across the 64 cases, aggregate PSNR is 46.64 dB, with a minimum of 39.30 dB.
+The worst case retains its silhouettes, composition, atmosphere, and palette, with
+small surface-lighting differences. These metrics measure image agreement, not
+artistic quality or motion stability. The earlier haze/partial-upload comparison
+with original material evaluation measured 68.03 dB aggregate / 65.64 dB minimum.
+
+An experimental combined-lobe shader produced black woodland matrix frames and was
+removed. The retained implementation shares query metadata while keeping separate
+lobe evaluation. Capture now rejects fully black outdoor review frames, and readiness
+also waits for pending shader pipelines.
+
+The later CPU bake acceleration, fully faded blade exit, and shadow-membership
+change still require a final GPU visual/motion review. Existing still captures do
+not certify those later changes or cached-environment behavior in motion.
+
+### Runtime evidence, not final certification
+
+All rows below are native 1080p / 4× MSAA / half-resolution clouds on M3 Pro Metal.
+No screenshots were saved during these timing samples.
+
+| Workload / implementation stage | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: |
+| Original ethereal woodland, original benchmark warm-up | 57.88 ms | 66.98 ms | 74.02 ms |
+| Shared radiance cache, meadow, 20-second sample | 9.52 ms | 34.77 ms | 48.79 ms |
+| Shared radiance cache, woodland, 20-second sample | 11.01 ms | 12.55 ms | 24.25 ms |
+| Shared radiance cache, traversal, 60-second sample | 22.25 ms | 43.11 ms | 246.41 ms |
+| Later traversal with GPU/CPU profiling enabled | 27.98 ms | 43.33 ms | 49.62 ms |
+
+Original log: `captures/performance-before/woodland-isolated.log`.
+Unprofiled cache results and raw frames: `captures/performance-radiance-cache/`.
+Profiled traversal: `captures/performance-traversal-profile/`.
+
+The original and cache runs used different readiness/warm-up rules; do not turn
+these rows into a controlled speedup claim. The meadow run has substantial early
+slow frames, motivating the fixed 30-second warm-up now in the harness. Profiling
+adds overhead and cannot certify the target. The woodland row passes the frame-time
+bar for one sample, but traversal clearly fails; the full repeated acceptance matrix
+has not passed or been completed.
+
+Isolation identified repeated environment-map raymarching as a major cost: before
+sharing radiance, the woodland diagnostic without environment generation measured
+9.36 ms median versus 33.46 ms for the full renderer. Isolation changes the image
+and is evidence for investigation only. The later traversal trace also shows
+significant preparation/wait time; it does not establish that async generation is
+the sole remaining bottleneck.
+
+### Interrupted validation and next checks
+
+The latest trial in `captures/performance-faded-blades/` has no valid result:
+macOS emitted `Monitor removed` and `No windows are open, exiting` before measurement
+completed. A subsequent display query reported no active display. Final native GPU
+smoke, motion sequences, and performance runs need an active display again.
+
+After restoring it, run the final release smoke and matched motion captures, then
+repeat uncaptured quick cases. Use the existing isolation switches for grass, trees,
+shadow maps, contact shadows, and probes on the same traversal. Separate swapchain
+waiting from asset/phase preparation before changing streaming budgets. If GPU
+geometry/shading dominates, prioritize invisible vertex work and conservative
+current-depth rejection of cloud pixels hidden by opaque geometry; keep the current
+quality defaults. Do not run the full acceptance sweep until the quick cases pass.
+
+```sh
+cargo run --release --offline -- --smoke --capture
+python3 scripts/benchmark.py --suite quick --output captures/perf-final-quick
+python3 scripts/benchmark.py --suite quick --case traversal --repeats 1 \
+  --profile-gpu --output captures/perf-final-profile
+python3 scripts/benchmark.py --suite quick --case traversal --repeats 1 \
+  --skip grass --output captures/perf-final-without-grass
+python3 scripts/benchmark.py --suite acceptance --output captures/perf-final-acceptance
+```
+
+The acceptance suite runs the 64 stationary combinations plus traversal, woodland
+travel, clear↔rain transitions, and a day/night cycle three times each. Both whole-run
+and weather-phase p95 must pass. It writes provenance, raw CSVs, and JSON results;
+profiling/isolation results are never marked as acceptance passes.

@@ -18,6 +18,8 @@ use bevy::{
 #[derive(Resource, Clone, ExtractResource)]
 pub struct WeatherGpu {
     pub streamed: bool,
+    pub pipelines_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub uploads: std::sync::Arc<crate::probe_upload::ProbeUploads>,
     pub generation: u32,
     pub probes_ready: std::sync::Arc<std::sync::atomic::AtomicU32>,
     pub look_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -31,6 +33,7 @@ pub struct WeatherGpu {
     pub shadows: Handle<Image>,
     pub specular: Handle<Image>,
     pub diffuse: Handle<Image>,
+    pub environment: Handle<Image>,
     pub _shaders: Vec<Handle<Shader>>,
 }
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,6 +50,13 @@ impl Plugin for WeatherRenderPlugin {
         };
         render
             .add_systems(RenderStartup, init)
+            .add_systems(
+                Render,
+                crate::probe_upload::upload
+                    .in_set(RenderSystems::PrepareBindGroups)
+                    .before(prepare),
+            )
+            .add_systems(Render, pipeline_readiness.in_set(RenderSystems::Cleanup))
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
             .add_systems(
                 RenderGraph,
@@ -136,6 +146,8 @@ pub fn setup(
     );
     let gpu = WeatherGpu {
         streamed: look.ethereal,
+        pipelines_ready: Default::default(),
+        uploads: Default::default(),
         generation: 0,
         haze_ready: Default::default(),
         look_ready: Default::default(),
@@ -160,6 +172,7 @@ pub fn setup(
         shadows: texture(&mut images, 128, 128, 1, 1),
         specular: texture(&mut images, 32, 32, 6, 6),
         diffuse: texture(&mut images, 8, 8, 6, 1),
+        environment: texture(&mut images, 32, 32, 6, 1),
         _shaders: vec![
             assets.load("shaders/weather_material.wgsl"),
             assets.load("shaders/sky_visibility.wgsl"),
@@ -188,6 +201,7 @@ pub fn setup(
     commands.insert_resource(gpu);
 }
 pub fn update(
+    options: Res<crate::camera::RunOptions>,
     lighting: Res<crate::lighting::Lighting>,
     look: Res<crate::look::LookSettings>,
     streaming: Res<crate::world::Streaming>,
@@ -254,7 +268,11 @@ pub fn update(
             Vec4::new(
                 streaming.probe_clock,
                 streaming.probe_generation as f32,
-                0.,
+                if options.benchmark_skip.contains("probes") {
+                    1.
+                } else {
+                    0.
+                },
                 0.,
             ),
             crate::look::LookSettings::working_matrix()
@@ -301,6 +319,7 @@ struct Pipelines {
     shadows: CachedComputePipelineId,
     specular: CachedComputePipelineId,
     diffuse: CachedComputePipelineId,
+    environment: CachedComputePipelineId,
 }
 #[derive(Resource)]
 struct Bindings {
@@ -308,6 +327,7 @@ struct Bindings {
     shadows: BindGroup,
     specular: Vec<BindGroup>,
     diffuse: BindGroup,
+    environment: BindGroup,
     size: UVec2,
 }
 fn init(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCache>) {
@@ -325,6 +345,7 @@ fn init(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCac
                 sampler(SamplerBindingType::Filtering),
                 storage_buffer::<Vec<Vec4>>(false),
                 texture_2d(TextureSampleType::Float { filterable: true }),
+                texture_cube(TextureSampleType::Float { filterable: true }),
             ),
         ),
     );
@@ -344,6 +365,7 @@ fn init(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCac
         shadows: pipeline("shadows"),
         specular: pipeline("specular"),
         diffuse: pipeline("diffuse"),
+        environment: pipeline("environment"),
         layout,
     });
 }
@@ -373,10 +395,13 @@ fn prepare(
     ) else {
         return;
     };
+    let Some(environment) = images.get(&gpu.environment) else {
+        return;
+    };
     let Some(checks) = buffers.get(&gpu.checks) else {
         return;
     };
-    let binding = |image: &GpuImage, mip| {
+    let binding = |image: &GpuImage, mip, input: &GpuImage| {
         let view = image.texture.create_view(&TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),
             base_mip_level: mip,
@@ -393,14 +418,16 @@ fn prepare(
                 &noise.sampler,
                 checks.buffer.as_entire_binding(),
                 &sky.sky_view_lut.default_view,
+                &input.texture_view,
             )),
         )
     };
     commands.insert_resource(Bindings {
-        clouds: binding(clouds, 0),
-        shadows: binding(shadows, 0),
-        specular: (0..6).map(|m| binding(specular, m)).collect(),
-        diffuse: binding(diffuse, 0),
+        clouds: binding(clouds, 0, environment),
+        shadows: binding(shadows, 0, environment),
+        specular: (0..6).map(|m| binding(specular, m, environment)).collect(),
+        diffuse: binding(diffuse, 0, environment),
+        environment: binding(environment, 0, specular),
         size: UVec2::new(
             clouds.texture_descriptor.size.width,
             clouds.texture_descriptor.size.height,
@@ -408,6 +435,7 @@ fn prepare(
     });
 }
 fn compute(
+    profile: Res<crate::gpu_profile::GpuProfile>,
     mut ctx: RenderContext,
     pipelines: Res<Pipelines>,
     bindings: Option<Res<Bindings>>,
@@ -427,7 +455,10 @@ fn compute(
     };
     let mut pass = ctx
         .command_encoder()
-        .begin_compute_pass(&ComputePassDescriptor::default());
+        .begin_compute_pass(&ComputePassDescriptor {
+            label: Some("clouds"),
+            timestamp_writes: profile.compute("clouds"),
+        });
     if !*validated && let Some(validate) = cache.get_compute_pipeline(pipelines.validate) {
         pass.set_pipeline(validate);
         pass.set_bind_group(0, &b.clouds, &[]);
@@ -436,19 +467,61 @@ fn compute(
     }
     pass.set_pipeline(clouds);
     pass.set_bind_group(0, &b.clouds, &[]);
-    pass.dispatch_workgroups(b.size.x.div_ceil(8), b.size.y.div_ceil(8), 1);
+    if !profile.skip("clouds") {
+        pass.dispatch_workgroups(b.size.x.div_ceil(8), b.size.y.div_ceil(8), 1);
+    }
+    drop(pass);
+    let mut pass = ctx
+        .command_encoder()
+        .begin_compute_pass(&ComputePassDescriptor {
+            label: Some("weather_shadows"),
+            timestamp_writes: profile.compute("weather_shadows"),
+        });
     pass.set_pipeline(shadows);
     pass.set_bind_group(0, &b.shadows, &[]);
     pass.dispatch_workgroups(16, 16, 1);
+    drop(pass);
+    let Some(environment) = cache.get_compute_pipeline(pipelines.environment) else {
+        return;
+    };
+    let mut pass = ctx
+        .command_encoder()
+        .begin_compute_pass(&ComputePassDescriptor {
+            label: Some("environment radiance"),
+            timestamp_writes: profile.compute("environment_radiance"),
+        });
+    if !profile.skip("environment") {
+        pass.set_pipeline(environment);
+        pass.set_bind_group(0, &b.environment, &[]);
+        pass.dispatch_workgroups(4, 4, 6);
+    }
+    drop(pass);
+    let mut pass = ctx
+        .command_encoder()
+        .begin_compute_pass(&ComputePassDescriptor {
+            label: Some("weather_specular"),
+            timestamp_writes: profile.compute("weather_specular"),
+        });
     pass.set_pipeline(specular);
     for (i, bind) in b.specular.iter().enumerate() {
         pass.set_bind_group(0, bind, &[]);
         let n = (32u32 >> i).div_ceil(8);
-        pass.dispatch_workgroups(n, n, 6);
+        if !profile.skip("environment") {
+            pass.dispatch_workgroups(n, n, 6);
+        }
     }
+    drop(pass);
+    let mut pass = ctx
+        .command_encoder()
+        .begin_compute_pass(&ComputePassDescriptor {
+            label: Some("weather_diffuse"),
+            timestamp_writes: profile.compute("weather_diffuse"),
+        });
     pass.set_pipeline(diffuse);
     pass.set_bind_group(0, &b.diffuse, &[]);
-    pass.dispatch_workgroups(1, 1, 6);
+    if !profile.skip("environment") {
+        pass.dispatch_workgroups(1, 1, 6);
+    }
 }
 /// Composite clouds at reverse-Z far depth in the transparent phase. This runs
 /// after Bevy's atmosphere and before rain, with per-sample depth tests at foliage edges.
@@ -470,5 +543,14 @@ impl Material for CloudMaterial {
     }
     fn depth_bias(&self) -> f32 {
         100000.
+    }
+}
+
+fn pipeline_readiness(gpu: Option<Res<WeatherGpu>>, cache: Res<PipelineCache>) {
+    if let Some(gpu) = gpu {
+        gpu.pipelines_ready.store(
+            cache.waiting_pipelines().next().is_none(),
+            std::sync::atomic::Ordering::Release,
+        );
     }
 }

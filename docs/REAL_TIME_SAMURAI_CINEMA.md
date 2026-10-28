@@ -449,3 +449,44 @@ replaces sixteen full-resolution texture fetches without changing its kernel.
 Across the historical 80-case matrix (including the now-removed thunderstorm preset), the reduced grid plus reconstruction optimization
 measured 66.24 dB average PSNR against the larger-grid version (minimum 61.51 dB).
 This measures agreement between implementations, not artistic quality.
+
+
+## Performance implementation follow-up (2026-10-27; UTC logs October 28)
+
+The default still uses native 1080p, 4× MSAA, half-resolution clouds, the existing
+foliage budgets, shadow ranges, and ethereal display transform. The changes below
+supersede the whole-buffer publication description above.
+
+- Static transport stays in a persistent GPU buffer. Publications coalesce changed
+  header/tile ranges; later queued writes replace overlapping older ranges. A normal
+  two-tile publication writes at most 360,592 bytes instead of 21,915,664 bytes.
+  GPU readiness follows the uploaded generation, then its queued relight. The
+  directory's X channel remains spatial lookup; its otherwise unused Y channel
+  holds a compact resident-slot list, with the count in header word zero's Y.
+- Probe lookup coordinates and boundary fades are shared across material lobes;
+  coefficient reads are explicit. Per-probe clamping and the existing lighting
+  equations remain intact. Relighting shares directional sky samples within each
+  workgroup and dispatches resident slots. Bindings are rebuilt when resources change.
+- A 32×32×6 RGBA16F radiance cubemap is raymarched once each frame. Existing rough
+  specular and diffuse filters sample that shared field rather than independently
+  raymarching their rays. This adds 48 KiB. It introduces spatial interpolation of
+  environment radiance, not temporal history; weather, camera, and celestial inputs
+  still update every frame. The visible cloud pass retains its original density,
+  resolution, and scattering model.
+- Haze stores an inclusive prefix integral in an additional 4 MiB froxel atlas.
+  Full-resolution composition samples the prefix and evaluates only the final
+  scene-depth-clipped segment. Filtering after integration is an approximation to
+  the prior per-pixel integration of filtered cells; compare silhouettes and shafts
+  in motion as well as still images.
+- CPU baking reuses deterministic tree placements, rejects terrain-blocked rays
+  early, and conservatively rejects proxy spheres before exact ellipsoid tests.
+  Remaining intersections retain their original order and arithmetic.
+- Fully faded/zero-height grass blades exit before wind and shape calculations.
+  Grass shadow membership changes only when crossing the existing distance boundary.
+
+The benchmark now uses wall-clock samples, a pipeline/residency fence, continuous
+updates independent of focus, raw CSVs, and per-phase/hitch statistics. Startup is
+reported separately. Optional pass-boundary timestamps work on the tested Metal
+adapter; those GPU spans can overlap and cannot be summed. CPU preparation includes
+possible swapchain waits and must not be equated with CPU computation alone.
+See VALIDATION.md for measured progress and remaining acceptance work.

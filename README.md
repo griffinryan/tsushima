@@ -48,7 +48,7 @@ cargo run --release -- --benchmark
 ```
 
 `--smoke` exits after 720 frames and requires successful GPU/CPU wind and terrain parity checks plus GPU cloud
-density, scattering, and layer-intersection checks. `--capture` saves a frame at frame 600 to `captures/overview.png`. The GPU parity check runs once on normal launches too. `--benchmark` follows a repeatable 15-second traversal sample and logs median, p95, maximum frame time, and peak resident patch count after three seconds of warm-up. Use `--benchmark --duration 60` for a longer optional sample. Do not combine smoke and benchmark for a full performance measurement.
+density, scattering, and layer-intersection checks. `--capture` saves a frame at frame 600 to `captures/overview.png`. The GPU parity check runs once on normal launches too. `--benchmark` follows a repeatable 15-second traversal sample after at least 30 seconds of startup warm-up and after geometry, probes, and shader pipelines are ready. It records wall-clock frame intervals, median/p95/p99/maximum, hitch counts, and peak resident patches; benchmark updates remain continuous when the window loses focus. Use `--benchmark --duration 60` for a longer sample, `--benchmark-path --view woodland` for woodland travel, and `--benchmark-output captures/run.csv` for a new raw timing file. Do not combine smoke and benchmark for a full performance measurement.
 
 The performance target is 1080p/60 fps on M3 Pro and RTX 3060-class hardware; it is a target until measured on both machines. See `docs/VALIDATION.md` for actual results and remaining checks.
 
@@ -200,3 +200,24 @@ Each matrix contains 64 numbered PNGs and per-case settings. `view-01.png` throu
 `view-04.png` are meadow, grove, vista, and woodland contact sheets. Rows are dawn
 (06:30), noon, sunset (17:00), and midnight; columns are clear, cloudy, foggy,
 and rain. The matrix MP4 is a slideshow, not a motion/performance test.
+
+### Performance investigation
+
+```sh
+python3 scripts/benchmark.py --suite quick --output captures/perf-quick
+python3 scripts/benchmark.py --suite acceptance --output captures/perf-acceptance
+python3 scripts/benchmark.py --suite isolate --repeats 1 --output captures/perf-isolate
+```
+
+Runs are sequential, uncaptured, and include source/binary hashes and raw CSVs.
+The acceptance suite repeats all 64 stationary cases and traversal, woodland-path,
+weather-transition, and day/night workloads three times. The gate is p95 ≤16.67 ms
+in every run at native 1080p on M3 Pro. A nonzero exit means the gate did not pass;
+profiling and isolation runs never certify it. Keep the render window visible and
+avoid concurrent GPU workloads when collecting evidence.
+
+`--profile-gpu` adds asynchronous, capability-checked Metal-compatible pass-boundary
+GPU timestamps and CPU render/preparation diagnostics. GPU spans may overlap on tiled GPUs;
+do not sum them or treat CPU encoding time as GPU execution time. Timestamp readback
+is disabled by default. `--benchmark-skip haze,look,probes,clouds,environment` accepts
+any subset for diagnostic isolation only and deliberately changes the image. Additional isolation names are `shadows`, `contact`, `grass`, `trees`, and `terrain`.

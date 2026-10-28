@@ -86,6 +86,13 @@ def main():
         count = 64 if a.review_matrix else max(1, int(a.duration * a.capture_fps + .5))
         if any(not (frames / f"{i:06}.png").is_file() for i in range(count)):
             raise RuntimeError(f"incomplete capture: inspect {output / (view + '.log')}")
+        # These outdoor review cases retain visible sky even at midnight. Catch
+        # pipeline/resource regressions that otherwise produce valid black PNGs.
+        black_check = run(["ffmpeg", "-v", "info", "-i", frames / "%06d.png",
+                           "-vf", "format=gray,blackframe=amount=100:threshold=1",
+                           "-f", "null", "-"], capture_output=True, text=True)
+        if "pblack:100" in black_check.stderr:
+            raise RuntimeError(f"fully black review frame: inspect {frames}")
         run(["ffmpeg", "-v", "error", "-framerate", a.capture_fps, "-i", frames / "%06d.png",
              "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", output / f"{view}.mp4"])
         if a.review_matrix:

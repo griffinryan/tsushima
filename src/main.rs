@@ -2,12 +2,14 @@ mod camera;
 mod capture;
 mod cloud_noise;
 mod foliage;
+mod gpu_profile;
 mod haze;
 mod impostor;
 mod leaves;
 mod lighting;
 mod look;
 mod look_render;
+mod probe_upload;
 mod rain;
 mod sky_relight;
 mod sky_visibility;
@@ -22,10 +24,11 @@ use bevy::{
     window::{PresentMode, WindowResolution},
 };
 fn main() {
+    let launch = std::time::Instant::now();
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista|woodland  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n--weather clear|cloudy|foggy|rain  --weather-hold  --weather-cycle\n--weather-transition-to STATE (2s delay; 5s in benchmarks)  --cloud-quality half|quarter\n--review-matrix  Capture all views/times/weather (with --visual-test)\n--look baseline|ethereal  --exposure-ev100 EV\n--time-of-day HOUR  --day-length SECONDS  --time-hold  --time-cycle  --camera-travel (visual tests)\n--benchmark-stationary  Hold camera still to isolate transition timing\n\nWASD move, RMB look, F fly, 1–4 bookmarks, arrows wind, N next weather, P hold weather, Space pause, F1 controls, T hold time, [ ] hour, , . time speed, F3 lighting diagnostics."
+            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista|woodland  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n--weather clear|cloudy|foggy|rain  --weather-hold  --weather-cycle\n--weather-transition-to STATE (2s delay; 5s in benchmarks)  --cloud-quality half|quarter\n--review-matrix  Capture all views/times/weather (with --visual-test)\n--look baseline|ethereal  --exposure-ev100 EV\n--time-of-day HOUR  --day-length SECONDS  --time-hold  --time-cycle  --camera-travel (visual tests)\n--benchmark-stationary  Hold camera still to isolate transition timing\n--benchmark-path  Follow the woodland path\n--benchmark-output PATH  Write raw wall-clock CSV (new file)\n--profile-gpu  Diagnostic GPU spans and CPU render timings\n--benchmark-skip haze,look,probes,clouds,environment  Diagnostic isolation only\n\nWASD move, RMB look, F fly, 1–4 bookmarks, arrows wind, N next weather, P hold weather, Space pause, F1 controls, T hold time, [ ] hour, , . time speed, F3 lighting diagnostics."
         );
         return;
     }
@@ -55,6 +58,9 @@ fn main() {
     };
     let visual = capture::VisualTest::parse(&args);
     let mut app = App::new();
+    if args.iter().any(|a| a == "--benchmark") {
+        app.insert_resource(bevy::winit::WinitSettings::continuous());
+    }
     if let Some(visual) = visual {
         app.insert_resource(visual);
     }
@@ -71,6 +77,22 @@ fn main() {
         smoke: args.iter().any(|a| a == "--smoke"),
         benchmark: args.iter().any(|a| a == "--benchmark"),
         benchmark_seconds,
+        benchmark_epoch: Some(launch),
+        benchmark_skip: args
+            .iter()
+            .position(|a| a == "--benchmark-skip")
+            .map_or_else(Default::default, |i| {
+                args.get(i + 1)
+                    .expect("missing isolation list")
+                    .split(',')
+                    .map(str::to_owned)
+                    .collect()
+            }),
+        benchmark_path: args.iter().any(|a| a == "--benchmark-path"),
+        benchmark_output: args
+            .iter()
+            .position(|a| a == "--benchmark-output")
+            .map(|i| args.get(i + 1).expect("missing benchmark output").into()),
         benchmark_stationary: args.iter().any(|a| a == "--benchmark-stationary"),
         capture: args.iter().any(|a| a == "--capture"),
         ..default()
@@ -100,6 +122,7 @@ fn main() {
             }),
     )
     .add_plugins(capture::CapturePlugin)
+    .add_plugins(gpu_profile::GpuProfilePlugin)
     .add_plugins((
         weather::WeatherPlugin,
         haze::HazePlugin,
@@ -138,6 +161,7 @@ fn main() {
             weather_render::update,
             leaves::emitters,
             world::stream,
+            world::benchmark_hide,
             camera::hud,
             camera::debug_view,
         )
@@ -209,6 +233,7 @@ mod scene_tests {
                 wind::update,
                 leaves::emitters,
                 world::stream,
+                world::benchmark_hide,
                 camera::hud,
             )
                 .chain(),
@@ -287,6 +312,29 @@ mod scene_tests {
                 }
 
                 if resident > 100 && pending == 0 {
+                    let world = app.world_mut();
+                    let mut query =
+                        world.query::<(&Name, &Transform, Option<&bevy::light::NotShadowCaster>)>();
+                    for (name, transform, excluded) in query.iter(world) {
+                        if name.as_str() == "Grass patch" {
+                            let center =
+                                transform.translation.xz() + Vec2::splat(foliage::PATCH * 0.5);
+                            let distance = center.distance(target.xz()) - foliage::PATCH * 0.71;
+                            assert_eq!(
+                                excluded.is_none(),
+                                distance <= 52.,
+                                "shadow membership must follow camera movement"
+                            );
+                        }
+                    }
+                    if ethereal {
+                        app.world()
+                            .resource::<weather_render::WeatherGpu>()
+                            .uploads
+                            .assert_pending_matches(
+                                &app.world().resource::<world::Streaming>().probe_data,
+                            );
+                    }
                     break;
                 }
                 assert!(Instant::now() < deadline, "streaming failed to converge");

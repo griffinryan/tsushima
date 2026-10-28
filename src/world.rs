@@ -32,6 +32,7 @@ enum Built {
 struct Resident {
     entity: Entity,
     lod: usize,
+    casts_shadow: bool,
 }
 #[derive(Resource, Default)]
 pub struct Streaming {
@@ -45,6 +46,7 @@ pub struct Streaming {
     pub probe_clock: f32,
     pub probe_generation: u32,
     pub uploads_this_frame: usize,
+    pub stream_ms: f32,
 }
 impl Streaming {
     pub fn probes_ready(&self) -> bool {
@@ -202,6 +204,7 @@ pub fn stream(
     mut materials: ResMut<Assets<FoliageMaterial>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
+    let cpu_start = std::time::Instant::now();
     let pos = Vec2::new(camera.translation.x, camera.translation.z);
     state.uploads_this_frame = 0;
     let dt = visual.as_ref().map_or(time.delta_secs().min(0.1), |v| {
@@ -211,7 +214,7 @@ pub fn stream(
     if look.ethereal && state.probe_data.is_empty() {
         state.probe_data = crate::sky_visibility::empty_tiles();
     }
-    let mut probes_dirty = false;
+    let mut probe_ranges = Vec::new();
     let mut desired = HashSet::new();
     for (size, radius, is_grass) in [
         (TILE, 240.0, false),
@@ -267,7 +270,7 @@ pub fn stream(
             unreachable!()
         };
         state.probe_data[129 + ((z + 16) * 32 + x + 16) as usize] = Vec4::ZERO;
-        probes_dirty = true;
+        probe_ranges.push(0..crate::sky_visibility::HEADER);
     }
     let mut missing: Vec<_> = desired
         .iter()
@@ -331,7 +334,8 @@ pub fn stream(
                 state.probe_data[129 + ((z + 16) * 32 + x + 16) as usize] =
                     Vec4::new((slot + 1) as f32, 0., 0., 0.);
                 state.probe_slots.insert(k, slot);
-                probes_dirty = true;
+                probe_ranges.push(0..crate::sky_visibility::HEADER);
+                probe_ranges.push(start..start + data.len());
                 Built::Terrain(mesh, None)
             }
             other => other,
@@ -370,15 +374,29 @@ pub fn stream(
                     .id()
             }
         };
-        state.loaded.insert(k, Resident { entity, lod: 0 });
+        state.loaded.insert(
+            k,
+            Resident {
+                entity,
+                lod: 0,
+                casts_shadow: true,
+            },
+        );
     }
     state.peak_resident = state.peak_resident.max(state.loaded.len());
-    if probes_dirty {
+    if !probe_ranges.is_empty() {
         state.probe_generation += 1;
         state.probe_data[0].x = state.probe_generation as f32;
-        if let Some(mut buffer) = buffers.get_mut(&weather.visibility) {
-            buffer.set_data(state.probe_data.clone());
+        let mut active: Vec<_> = state.probe_slots.values().copied().collect();
+        active.sort_unstable();
+        state.probe_data[0].y = active.len() as f32;
+        // Directory X remains the spatial mapping; Y holds a compact dispatch list.
+        for (i, slot) in active.into_iter().enumerate() {
+            state.probe_data[129 + i].y = slot as f32;
         }
+        weather
+            .uploads
+            .publish(state.probe_generation, &state.probe_data, probe_ranges);
     }
     // Conservative patch radius prevents dropping blades that have not finished their shader fade.
     for (k, resident) in &mut state.loaded {
@@ -397,14 +415,41 @@ pub fn stream(
                     .insert(Mesh3d(assets.grass_meshes[lod].clone()));
                 resident.lod = lod;
             }
-            if distance > 52.0 {
-                commands.entity(resident.entity).insert(NotShadowCaster);
-            } else {
-                commands.entity(resident.entity).remove::<NotShadowCaster>();
+            let casts_shadow = distance <= 52.0;
+            if casts_shadow != resident.casts_shadow {
+                if casts_shadow {
+                    commands.entity(resident.entity).remove::<NotShadowCaster>();
+                } else {
+                    commands.entity(resident.entity).insert(NotShadowCaster);
+                }
+                resident.casts_shadow = casts_shadow;
             }
         }
     }
+    state.stream_ms = cpu_start.elapsed().as_secs_f32() * 1000.;
 }
+/// Isolation only: retain streaming work while removing selected draw families.
+pub fn benchmark_hide(
+    mut commands: Commands,
+    options: Res<crate::camera::RunOptions>,
+    meshes: Query<(Entity, &Name), Added<Mesh3d>>,
+) {
+    if !options.benchmark || options.benchmark_skip.is_empty() {
+        return;
+    }
+    for (entity, name) in &meshes {
+        let family = match name.as_str() {
+            "Grass patch" => "grass",
+            "Autumn canopy" | "Stable canopy shadow proxy" | "Tree branches" => "trees",
+            "Always-resident landscape" | "Terrain detail" | "Woodland rock receiver" => "terrain",
+            _ => continue,
+        };
+        if options.benchmark_skip.contains(family) {
+            commands.entity(entity).insert(Visibility::Hidden);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -33,8 +33,16 @@ pub struct RunOptions {
     pub gpu_verified: bool,
     pub cloud_verified: bool,
     pub benchmark: bool,
+    pub benchmark_skip: std::collections::HashSet<String>,
     pub benchmark_seconds: f32,
     pub benchmark_stationary: bool,
+    pub benchmark_path: bool,
+    pub benchmark_start: Option<std::time::Instant>,
+    pub benchmark_wall: Option<std::time::Instant>,
+    pub benchmark_epoch: Option<std::time::Instant>,
+    pub benchmark_stable: u32,
+    pub benchmark_output: Option<std::path::PathBuf>,
+    pub benchmark_rows: Vec<(f64, f32, usize, usize, u64, f32, usize)>,
     pub phase_samples: [Vec<f32>; 3],
     pub capture: bool,
     pub frames: u32,
@@ -116,8 +124,8 @@ pub fn setup(
         DirectionalLight {
             illuminance: 65000.0,
             color: Color::srgb(1.0, 0.85, 0.66),
-            shadow_maps_enabled: true,
-            contact_shadows_enabled: true,
+            shadow_maps_enabled: !options.benchmark_skip.contains("shadows"),
+            contact_shadows_enabled: !options.benchmark_skip.contains("contact"),
             ..default()
         },
         Transform::from_xyz(-0.65, 0.42, -0.55).looking_at(Vec3::ZERO, Vec3::Y),
@@ -391,8 +399,80 @@ pub fn automation(
 ) {
     options.frames += 1;
     if options.benchmark {
-        if !options.benchmark_stationary {
-            let t = time.elapsed_secs() * 0.035;
+        let now = std::time::Instant::now();
+        let epoch = *options.benchmark_epoch.get_or_insert(now);
+        let dt = options
+            .benchmark_wall
+            .replace(now)
+            .map_or(0., |last| now.duration_since(last).as_secs_f32() * 1000.);
+        let ready = weather_gpu
+            .pipelines_ready
+            .load(std::sync::atomic::Ordering::Acquire)
+            && streaming.counts().0 > 100
+            && streaming.probes_ready()
+            && options.gpu_verified
+            && options.cloud_verified
+            && weather_gpu
+                .haze_ready
+                .load(std::sync::atomic::Ordering::Acquire)
+            && (!look.ethereal
+                || (weather_gpu
+                    .look_ready
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    && weather_gpu
+                        .probes_ready
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        == streaming.probe_generation));
+        if options.benchmark_start.is_none() {
+            options.benchmark_stable = if ready {
+                options.benchmark_stable + 1
+            } else {
+                0
+            };
+            assert!(
+                epoch.elapsed().as_secs_f32() < 180.,
+                "benchmark readiness timed out"
+            );
+            if options.benchmark_stable >= 60 && epoch.elapsed().as_secs_f32() >= 30. {
+                options.benchmark_start = Some(now);
+                info!("BENCHMARK ready startup_seconds={:.3}", time.elapsed_secs());
+            }
+        } else {
+            let elapsed = now
+                .duration_since(options.benchmark_start.unwrap())
+                .as_secs_f64();
+            options.samples.push(dt);
+            options.phase_samples[weather.benchmark_phase()].push(dt);
+            options.benchmark_rows.push((
+                elapsed,
+                dt,
+                streaming.counts().0,
+                streaming.counts().1,
+                weather_gpu
+                    .uploads
+                    .bytes
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                streaming.stream_ms,
+                weather.benchmark_phase(),
+            ));
+        }
+        if options.benchmark_path {
+            let seconds = options
+                .benchmark_start
+                .map_or(0., |start| start.elapsed().as_secs_f32());
+            *camera.0 = bookmark(3);
+            camera.0.translation.z -= seconds * 4.;
+            let path = crate::foliage::woodland_path(camera.0.translation.z);
+            camera.0.translation.x +=
+                (path - camera.0.translation.x) * (seconds / 2.).clamp(0., 1.);
+            camera.0.translation.y =
+                terrain::height(camera.0.translation.x, camera.0.translation.z) + 2.2;
+            camera.1.flying = true;
+        } else if !options.benchmark_stationary {
+            let t = options
+                .benchmark_start
+                .map_or(0., |start| start.elapsed().as_secs_f32())
+                * 0.035;
             let p = Vec3::new(
                 t.sin() * 700.0,
                 terrain::height(t.sin() * 700.0, t.cos() * 700.0) + 12.0,
@@ -405,10 +485,6 @@ pub fn automation(
             camera.1.pitch = p;
             camera.1.flying = true;
         }
-        if time.elapsed_secs() > 3.0 {
-            options.samples.push(time.delta_secs() * 1000.0);
-            options.phase_samples[weather.benchmark_phase()].push(time.delta_secs() * 1000.0);
-        }
     }
     if options.capture && options.frames == 600 {
         let _ = std::fs::create_dir_all("captures");
@@ -417,7 +493,10 @@ pub fn automation(
             .observe(save_to_disk("captures/overview.png"));
     }
     if (options.smoke && options.frames >= 720)
-        || (options.benchmark && time.elapsed_secs() >= options.benchmark_seconds)
+        || (options.benchmark
+            && options
+                .benchmark_start
+                .is_some_and(|start| start.elapsed().as_secs_f32() >= options.benchmark_seconds))
     {
         if !options.samples.is_empty() {
             options.samples.sort_by(f32::total_cmp);
@@ -428,6 +507,40 @@ pub fn automation(
                 options.samples[n * 95 / 100],
                 options.samples[n - 1],
                 streaming.peak_resident
+            );
+        }
+        if let Some(path) = &options.benchmark_output {
+            use std::io::Write;
+            let mut file = std::io::BufWriter::new(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .expect("new benchmark output file"),
+            );
+            writeln!(
+                file,
+                "elapsed_s,frame_ms,resident,pending,probe_upload_bytes,stream_ms,phase"
+            )
+            .unwrap();
+            for (elapsed, ms, resident, pending, bytes, stream_ms, phase) in &options.benchmark_rows
+            {
+                writeln!(
+                    file,
+                    "{elapsed:.6},{ms:.6},{resident},{pending},{bytes},{stream_ms:.6},{phase}"
+                )
+                .unwrap();
+            }
+        }
+        if !options.samples.is_empty() {
+            let s = &options.samples;
+            info!(
+                "BENCHMARK p99={:.2}ms over16_67={} over33_33={} over50={} samples={}",
+                s[s.len() * 99 / 100],
+                s.iter().filter(|v| **v > 16.666667).count(),
+                s.iter().filter(|v| **v > 33.333334).count(),
+                s.iter().filter(|v| **v > 50.).count(),
+                s.len()
             );
         }
         for (label, samples) in ["initial", "transition", "settled"]

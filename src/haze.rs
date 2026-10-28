@@ -40,9 +40,12 @@ struct HazeView {
     visibility_id: BufferId,
     scatter: CachedRenderPipelineId,
     composite: CachedRenderPipelineId,
+    integrate: CachedRenderPipelineId,
     scatter_bind: BindGroup,
     composite_bind: BindGroup,
+    integrate_bind: BindGroup,
     atlas: TextureView,
+    integrated: TextureView,
 }
 fn prepare(
     mut commands: Commands,
@@ -85,6 +88,7 @@ fn prepare(
                 ShaderStages::FRAGMENT,
                 (
                     (0, texture_2d(TextureSampleType::Float { filterable: true })),
+                    (2, texture_2d(TextureSampleType::Float { filterable: true })),
                     (
                         1,
                         if multisampled {
@@ -108,28 +112,33 @@ fn prepare(
                 ),
             ),
         );
-        let atlas = device
-            .create_texture(&TextureDescriptor {
-                label: Some("haze froxels"),
-                size: Extent3d {
-                    width: 128,
-                    height: 64 * 64,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba16Float,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            })
-            .create_view(&TextureViewDescriptor::default());
-        let bind = |input: &TextureView| {
+        let make_atlas = || {
+            device
+                .create_texture(&TextureDescriptor {
+                    label: Some("haze froxels"),
+                    size: Extent3d {
+                        width: 128,
+                        height: 64 * 64,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Rgba16Float,
+                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                })
+                .create_view(&TextureViewDescriptor::default())
+        };
+        let atlas = make_atlas();
+        let integrated = make_atlas();
+        let bind = |input: &TextureView, prefix: &TextureView| {
             device.create_bind_group(
                 "haze inputs",
                 &cache.get_bind_group_layout(&layout),
                 &BindGroupEntries::with_indices((
                     (0, input),
+                    (2, prefix),
                     (1, depth.view()),
                     (106, weather.buffer.as_entire_binding()),
                     (107, &shadows.texture_view),
@@ -140,8 +149,9 @@ fn prepare(
                 )),
             )
         };
-        let scatter_bind = bind(&shadows.texture_view);
-        let composite_bind = bind(&atlas);
+        let scatter_bind = bind(&shadows.texture_view, &shadows.texture_view);
+        let integrate_bind = bind(&atlas, &shadows.texture_view);
+        let composite_bind = bind(&atlas, &integrated);
         let shader = assets.load("shaders/haze.wgsl");
         let mut defs = vec![ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 1)];
         if multisampled {
@@ -182,6 +192,7 @@ fn prepare(
             viewport: view.viewport,
             visibility_id: visibility.buffer.id(),
             scatter: pipeline("scatter", TextureFormat::Rgba16Float, None),
+            integrate: pipeline("integrate", TextureFormat::Rgba16Float, None),
             composite: pipeline(
                 "composite",
                 view.target_format,
@@ -189,26 +200,35 @@ fn prepare(
             ),
             scatter_bind,
             composite_bind,
+            integrate_bind,
             atlas,
+            integrated,
         });
     }
 }
 fn render_haze(
+    profile: Res<crate::gpu_profile::GpuProfile>,
     gpu: Res<WeatherGpu>,
     view: ViewQuery<(&ViewTarget, &MeshViewBindGroup, &HazeView)>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
     let (target, bindings, haze) = view.into_inner();
-    let (Some(scatter), Some(composite)) = (
+    if profile.skip("haze") {
+        gpu.haze_ready
+            .store(true, std::sync::atomic::Ordering::Release);
+        return;
+    }
+    let (Some(scatter), Some(integrate), Some(composite)) = (
         cache.get_render_pipeline(haze.scatter),
+        cache.get_render_pipeline(haze.integrate),
         cache.get_render_pipeline(haze.composite),
     ) else {
         return;
     };
     gpu.haze_ready
         .store(true, std::sync::atomic::Ordering::Release);
-    for (pipeline, bind, attachment) in [
+    for (i, (pipeline, bind, attachment)) in [
         (
             scatter,
             &haze.scatter_bind,
@@ -223,14 +243,32 @@ fn render_haze(
             },
         ),
         (
+            integrate,
+            &haze.integrate_bind,
+            RenderPassColorAttachment {
+                view: &haze.integrated,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(default()),
+                    store: StoreOp::Store,
+                },
+            },
+        ),
+        (
             composite,
             &haze.composite_bind,
             target.get_color_attachment(),
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
+                timestamp_writes: profile
+                    .render(["haze_scatter", "haze_integrate", "haze_composite"][i]),
                 label: Some("haze"),
                 color_attachments: &[Some(attachment)],
                 ..default()

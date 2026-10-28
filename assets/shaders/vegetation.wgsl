@@ -30,13 +30,21 @@ fn vertex(v:Vertex)->VertexOutput {
         let seed_head=shape.w>0.975;
         if seed_head {blade.w*=1.65;}
         let root=mesh_functions::mesh_position_local_to_world(model,vec4(blade.xyz,1.0)).xyz;
-        let w=sample_wind(root-vec3(wind[5].x,0.,wind[5].y),wind[0].w,wind[0].xy,wind[0].z,wind[1].x,wind[1].y);
         let t=v.position.y;
         let distance_to_camera=distance(root.xz,wind[2].xz);
         let id=u32(v.uv_b.x);
         var visibility=1.0-smoothstep(grass_range.x,grass_range.y,distance_to_camera);
         if id>=u32(counts.x) {visibility*=1.0-smoothstep(fades.x,fades.y,distance_to_camera);}
         else if id>=u32(counts.y) {visibility*=1.0-smoothstep(fades.z,fades.w,distance_to_camera);}
+#ifdef FOLIAGE_SHADOW_PASS
+        // Fade individual casters before the CPU removes the patch. Do not
+        // change camera-depth geometry: that would create false contact shadows.
+        visibility*=1.-smoothstep(36.,52.,distance_to_camera);
+#endif
+        // Fully faded blades were degenerate triangles. Skip their deformation
+        // in every pass without altering any surviving silhouette or depth.
+        if visibility<=0. || blade.w<=0. {out.position=vec4(2.,2.,2.,1.);return out;}
+        let w=sample_wind(root-vec3(wind[5].x,0.,wind[5].y),wind[0].w,wind[0].xy,wind[0].z,wind[1].x,wind[1].y);
         let phase=shape.w*62.83;
         let sway=sin(wind[0].w*2.6+phase)*0.10*wind[3].y*min(length(w)*0.2,1.0);
         let lean=clamp(length(w)*0.115*wind[3].x+sway,0.0,1.05);
@@ -57,11 +65,6 @@ fn vertex(v:Vertex)->VertexOutput {
         let edge=1.0+0.8*pow(1.0-abs(dot(normal,view_dir)),3.0);
         var width=shape.z*(1.0-t*0.98)*coverage*edge;
         if seed_head {width=(0.008+0.075*sin(clamp((t-0.55)/0.45,0.0,1.0)*3.14159))*coverage;}
-#ifdef FOLIAGE_SHADOW_PASS
-        // Fade individual casters before the CPU removes the patch. Do not
-        // change camera-depth geometry: that would create false contact shadows.
-        visibility*=1.-smoothstep(36.,52.,distance_to_camera);
-#endif
         world=vec4(root+(center+side*v.position.x*width)*visibility,1.0);
         n=normalize(normal+side*v.position.x*0.25);
         color=vec4(tint.rgb*mix(0.95,1.2,t),mix(0.4,1.,smoothstep(0.,0.65,t)));

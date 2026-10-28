@@ -136,6 +136,7 @@ fn prepare(
     }
 }
 fn render(
+    profile: Res<crate::gpu_profile::GpuProfile>,
     view: ViewQuery<(
         &ViewTarget,
         &LookView,
@@ -147,6 +148,11 @@ fn render(
     mut ctx: RenderContext,
 ) {
     let (target, look, mapping) = view.into_inner();
+    if profile.skip("look") {
+        gpu.look_ready
+            .store(true, std::sync::atomic::Ordering::Release);
+        return;
+    }
     let Some(params) = buffers.get(&gpu.buffer) else {
         return;
     };
@@ -204,6 +210,17 @@ fn render(
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
                 label: Some("look"),
+                timestamp_writes: profile.render(
+                    [
+                        "look_grid",
+                        "look_grid_x",
+                        "look_grid_y",
+                        "look_wide",
+                        "look_wide_x",
+                        "look_wide_y",
+                        "look_finish",
+                    ][i],
+                ),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: output,
                     depth_slice: None,

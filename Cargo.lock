@@ -4855,6 +4855,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "naga_oil",
+ "wgpu",
 ]
 
 [[package]]

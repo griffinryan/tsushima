@@ -98,6 +98,7 @@ impl Lighting {
     }
 }
 pub fn update(
+    options: Res<crate::camera::RunOptions>,
     mut lighting: ResMut<Lighting>,
     mut look: ResMut<crate::look::LookSettings>,
     gpu: Res<crate::weather_render::WeatherGpu>,
@@ -137,7 +138,8 @@ pub fn update(
         }
     }
     let dt = visual.as_ref().map_or(time.delta_secs().min(0.1), |v| v.dt);
-    if !lighting.held && !clock.paused {
+    if !lighting.held && !clock.paused && !(options.benchmark && options.benchmark_start.is_none())
+    {
         lighting.hour =
             (lighting.hour + dt * 24. / lighting.day_length * lighting.speed).rem_euclid(24.);
     }
