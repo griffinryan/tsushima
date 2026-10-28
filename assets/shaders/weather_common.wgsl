@@ -85,9 +85,7 @@ fn march(origin: vec3<f32>, ray: vec3<f32>, w: vec4<f32>, offset: vec2<f32>, sun
             let h = clamp((p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE), 0., 1.);
             let ambient = sky_ambient * (0.65 + 0.35*h + 0.25*sun_t);
             let direct = lighting_weather[10].xyz * sun * sun_t * phase;
-            // Clouds also feed the environment/probes: share the scene-referred flash scale.
-            let flash_scale=select(1.,clamp(lighting_weather[9].w,0.00025,1.),lighting_weather[11].x>0.5);
-            light += trans * (1.-segment_t) * (ambient + direct + w.w*flash_scale*vec3(10000.,12500.,16000.));
+            light += trans * (1.-segment_t) * (ambient + direct);
             trans *= segment_t;
             if trans < 0.015 { break; }
         }

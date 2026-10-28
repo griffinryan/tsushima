@@ -132,7 +132,7 @@ pub fn setup(
     commands.insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 });
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.68, 0.78, 1.0),
-        brightness: 180.0,
+        brightness: 0.0,
         ..default()
     });
     commands.spawn((

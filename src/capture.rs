@@ -79,7 +79,7 @@ impl VisualTest {
             output,
             fps: if matrix { 60 } else { fps },
             total: if matrix {
-                80
+                4 * 4 * crate::weather::Weather::ALL.len() as u32
             } else {
                 (duration * fps as f32).round().max(1.0) as u32
             },
@@ -112,24 +112,20 @@ pub fn update(
     test.dt = 0.0;
     if test.matrix && test.frame < test.total && test.applied_case != Some(test.frame) {
         test.applied_case = Some(test.frame);
-        test.view = (test.frame / 20) as usize;
-        lighting.hour = [6.5, 12., 17., 0.][((test.frame % 20) / 5) as usize];
+        let weather_count = crate::weather::Weather::ALL.len() as u32;
+        test.view = (test.frame / (4 * weather_count)) as usize;
+        lighting.hour = [6.5, 12., 17., 0.][((test.frame / weather_count) % 4) as usize];
         lighting.held = true;
-        let presets = [
-            crate::weather::Weather::Clear,
-            crate::weather::Weather::Cloudy,
-            crate::weather::Weather::Foggy,
-            crate::weather::Weather::Rain,
-            crate::weather::Weather::Thunderstorm,
-        ];
         let quarter = weather.quarter;
         let locked = weather.wind_locked;
-        *weather = crate::weather::WeatherState::new(presets[(test.frame % 5) as usize]);
+        *weather = crate::weather::WeatherState::new(
+            crate::weather::Weather::ALL[(test.frame % weather_count) as usize],
+        );
         weather.automatic = false;
         weather.quarter = quarter;
         weather.wind_locked = locked;
         lighting.evaluate(weather.frame.sun);
-        look.evaluate(lighting.hour, weather.frame.storm);
+        look.evaluate(lighting.hour);
         lighting.ev100 = look
             .fixed_ev
             .unwrap_or(lighting.target_exposure() - look.compensation);

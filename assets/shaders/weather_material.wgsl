@@ -5,6 +5,5 @@
 fn cloud_shadow(position:vec3<f32>)->f32 {
  let uv=(position.xz-position.y*weather[9].xz/max(0.04,weather[9].y)+1200.)/2400.;
  let shadow=textureSampleLevel(cloud_shadows,cloud_sampler,clamp(uv,vec2(0.),vec2(1.)),0.).r;
- // Lightning illuminates beneath the cloud deck.
- return mix(max(0.03,shadow),1.,weather[4].w);
+ return max(0.03,shadow);
 }

@@ -1,6 +1,21 @@
 # Validation status
 
-## Environment and automated checks
+> Historical results below include the removed thunderstorm/lightning mode. Current review matrices contain 64 cases across clear, cloudy, foggy, and rain; historical measurements and capture paths are retained as recorded.
+
+## Lightning removal — 2026-10-27
+
+- 31 Rust tests and eight shader composition tests pass; Clippy with warnings
+  denied, formatting, diff whitespace checks, and the offline release build pass.
+- The 720-frame GPU smoke run passes, including wind/terrain parity and 40 cloud checks.
+- `captures/no-lightning-baseline/` and `captures/no-lightning-ethereal/` each
+  contain all 64 unique view/time/weather combinations and four 4×4 contact sheets.
+  Meadow sheets were inspected for daytime and nighttime rain and fog.
+- Eight-second clear↔rain sequences at one captured frame per second pass in
+  baseline daytime and ethereal midnight looks. Outputs are in
+  `captures/no-lightning-{baseline,ethereal}-to-{rain,clear}/`; contact sheets
+  were inspected. These are visual checks, not performance measurements.
+
+## Historical environment and automated checks
 
 Validated on 2026-10-26/27 with Rust 1.98.1, Bevy 0.19.1, macOS 27.0.1,
 Apple M3 Pro (18 GPU cores), 18 GB memory, and the Metal backend.

@@ -62,7 +62,7 @@ impl Lighting {
             });
         s.evaluate(preset.frame().sun);
         let mut look = crate::look::LookSettings::parse(args);
-        look.evaluate(s.hour, preset.frame().storm);
+        look.evaluate(s.hour);
         s.ev100 = look
             .fixed_ev
             .unwrap_or(s.target_exposure() - look.compensation);
@@ -101,7 +101,6 @@ pub fn update(
     mut lighting: ResMut<Lighting>,
     mut look: ResMut<crate::look::LookSettings>,
     gpu: Res<crate::weather_render::WeatherGpu>,
-    mut ambient: ResMut<GlobalAmbientLight>,
     mut looks: Query<
         (
             &mut bevy::core_pipeline::tonemapping::Tonemapping,
@@ -143,7 +142,7 @@ pub fn update(
             (lighting.hour + dt * 24. / lighting.day_length * lighting.speed).rem_euclid(24.);
     }
     lighting.evaluate(weather.frame.sun);
-    look.evaluate(lighting.hour, weather.frame.storm);
+    look.evaluate(lighting.hour);
     // Preserve adaptation relative to the celestial clock during accelerated reviews.
     let adaptation_rate = if look.ethereal && !lighting.held {
         (1440. / lighting.day_length * lighting.speed).max(1.)
@@ -163,16 +162,8 @@ pub fn update(
         };
         bloom.intensity = look.bloom;
     }
-    // Keep flashes in the scene's illumination range, including moonlit storms.
-    // This is scene-referred: changing camera exposure does not change lighting.
-    let flash_scale = if look.ethereal {
-        lighting.sky_scale.clamp(0.00025, 1.)
-    } else {
-        1.
-    };
-    ambient.brightness = weather.flash * 150. * flash_scale.max(1. / 150.);
     for (mut light, mut transform) in &mut lights {
-        light.illuminance = lighting.illuminance + weather.flash * 100000. * flash_scale;
+        light.illuminance = lighting.illuminance;
         light.color = Color::linear_rgb(lighting.color.x, lighting.color.y, lighting.color.z);
         *transform =
             Transform::from_translation(lighting.direction).looking_at(Vec3::ZERO, Vec3::Y);
@@ -224,7 +215,7 @@ mod exposure_tests {
                 "--time-of-day",
                 hour,
                 "--weather",
-                "thunderstorm",
+                "rain",
                 "--exposure-ev100",
                 "8.25",
             ]

@@ -442,12 +442,10 @@ and compare the complete look separately from fixed-exposure lighting comparison
 
 The contrast grid was reduced from 256×128×16 after GPU measurements exposed its
 cost. The filter radius scales with resolution, retaining the same screen-space
-footprint. Detail remains full resolution. Ethereal lightning scales direct, ambient, and cloud
-flash energy with scene sky illumination (not camera exposure), preventing
-the inherited daylight flash strength from washing out a moonlit scene.
+footprint. Detail remains full resolution.
 
 The four-fetch hardware-bilinear formulation of bicubic B-spline reconstruction
 replaces sixteen full-resolution texture fetches without changing its kernel.
-Across the 80-case matrix, the reduced grid plus reconstruction optimization
+Across the historical 80-case matrix (including the now-removed thunderstorm preset), the reduced grid plus reconstruction optimization
 measured 66.24 dB average PSNR against the larger-grid version (minimum 61.51 dB).
 This measures agreement between implementations, not artistic quality.

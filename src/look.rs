@@ -54,7 +54,7 @@ impl LookSettings {
         }
         s
     }
-    pub fn evaluate(&mut self, hour: f32, storm: f32) {
+    pub fn evaluate(&mut self, hour: f32) {
         if !self.ethereal {
             return;
         }
@@ -68,7 +68,7 @@ impl LookSettings {
         self.bloom = 0.035 + 0.02 * daylight + 0.02 * golden;
         self.haze_height = 42.;
         self.haze_g = 0.48;
-        self.haze_scale = 1.08 + 0.08 * storm;
+        self.haze_scale = 1.08;
         self.bounce = 1.;
         self.night = 1. - daylight;
     }
@@ -154,11 +154,11 @@ mod tests {
             ethereal: true,
             ..default()
         };
-        s.evaluate(0., 0.);
+        s.evaluate(0.);
         let white = s.white;
         let night = s.night;
         for i in 0..=2400 {
-            s.evaluate(i as f32 / 100., 1.);
+            s.evaluate(i as f32 / 100.);
             assert!(s.white.is_finite() && s.contrast > 0. && s.night >= 0. && s.night <= 1.);
         }
         assert!(s.white.distance(white) < 1e-5 && (s.night - night).abs() < 1e-5);

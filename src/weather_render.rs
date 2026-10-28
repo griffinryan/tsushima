@@ -229,8 +229,8 @@ pub fn update(
             right.extend(0.),
             up.extend(0.),
             transform.forward().as_vec3().extend(0.),
-            Vec4::new(f.cover, f.density, state.wetness, state.flash),
-            Vec4::new(lighting.illuminance, f.rain, f.storm, lighting.exposure()),
+            Vec4::new(f.cover, f.density, state.wetness, 0.),
+            Vec4::new(lighting.illuminance, f.rain, 0., lighting.exposure()),
             Vec4::new(
                 clock.displacement.x,
                 clock.displacement.y,

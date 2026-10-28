@@ -51,23 +51,8 @@ pub fn setup(
             mesh.triangle(start + 1, start + 2, start + 3);
         }
     }
-    // Twelve jagged segments form the distant bolt, using the same seeded flash.
-    for i in 0..12 {
-        let start = mesh.positions.len() as u32;
-        for (x, y) in [(-1., 0.), (1., 0.), (-1., 1.), (1., 1.)] {
-            mesh.vertex(
-                Vec3::new(x, y, 0.),
-                Vec3::Y,
-                Vec4::ONE,
-                Vec2::new((x + 1.) * 0.5, y),
-                Vec2::new(i as f32, 2.),
-            );
-        }
-        mesh.triangle(start, start + 2, start + 1);
-        mesh.triangle(start + 1, start + 2, start + 3);
-    }
     commands.spawn((
-        Name::new("Rain, terrain splashes and lightning"),
+        Name::new("Rain and terrain splashes"),
         Mesh3d(meshes.add(mesh.mesh())),
         MeshMaterial3d(materials.add(RainMaterial {
             weather: weather.buffer.clone(),

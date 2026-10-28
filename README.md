@@ -114,21 +114,21 @@ the whole patch rather than retaining only a spatial cluster.
 
 ## Weather
 
-The default cycle is clear → cloudy → foggy → rain → thunderstorm → clear.
+The default cycle is clear → cloudy → foggy → rain → clear.
 Each state holds for two minutes, with a five-second smooth transition. Time of day follows the shared celestial clock; exposure follows illumination. `N` advances immediately from the current
 blended appearance; `P` stops automatic progression after any active blend.
 Wet surfaces dry over 30 seconds after rain stops. Space pauses the environmental
-clock, including rain and lightning.
+clock, including rain.
 
 ```sh
-cargo run --release -- --weather thunderstorm --weather-hold
+cargo run --release -- --weather rain --weather-hold
 cargo run --release -- --cloud-quality quarter
 python3 scripts/capture.py --output captures/weather-rain --weather rain
-python3 scripts/capture.py --output captures/storm-clearing --view vista \
-  --weather thunderstorm --weather-transition-to clear --duration 10
+python3 scripts/capture.py --output captures/rain-clearing --view vista \
+  --weather rain --weather-transition-to clear --duration 10
 ```
 
-`--weather` accepts `clear`, `cloudy`, `foggy`, `rain`, and `thunderstorm`.
+`--weather` accepts `clear`, `cloudy`, `foggy`, and `rain`.
 Visual tests hold their selected state unless `--weather-cycle` is specified.
 `--weather-transition-to` starts the five-second blend after two simulation
 seconds. The capture script records all selected options. `--wind-preset` is
@@ -137,7 +137,7 @@ Manual arrow/G/L controls override wind until the next weather selection.
 
 Clouds use procedural billows, filtered erosion, and depth-dependent scattering,
 adapted from [Real-Time Samurai Cinema](docs/REAL_TIME_SAMURAI_CINEMA.md).
-Clear and cloudy skies emphasize rounded cumulus forms; storms retain heavier cover.
+Clear and cloudy skies emphasize rounded cumulus forms; rain retains heavier cover.
 Clouds use a half-resolution volumetric pass by default; `--cloud-quality quarter`
 reduces each image dimension to one quarter. Both use the same density field for
 cloud silhouettes, projected sunlight transmittance, and dynamic environment
@@ -154,9 +154,9 @@ sequence is continuous. Inspect exported video at its capture frame rate, and
 use uncaptured runs to judge real-time smoothness:
 
 ```sh
-cargo run --release -- --weather clear --weather-transition-to thunderstorm
+cargo run --release -- --weather clear --weather-transition-to rain
 cargo run --release -- --benchmark --benchmark-stationary \
-  --weather clear --weather-transition-to thunderstorm
+  --weather clear --weather-transition-to rain
 ```
 
 A scheduled transition starts after two simulation seconds normally, or five
@@ -196,7 +196,7 @@ python3 scripts/capture.py --review-matrix --look baseline --output captures/rev
 python3 scripts/capture.py --review-matrix --look ethereal --output captures/review-ethereal
 ```
 
-Each matrix contains 80 numbered PNGs and per-case settings. `view-01.png` through
+Each matrix contains 64 numbered PNGs and per-case settings. `view-01.png` through
 `view-04.png` are meadow, grove, vista, and woodland contact sheets. Rows are dawn
-(06:30), noon, sunset (17:00), and midnight; columns are clear, cloudy, foggy, rain,
-and thunderstorm. The matrix MP4 is a slideshow, not a motion/performance test.
+(06:30), noon, sunset (17:00), and midnight; columns are clear, cloudy, foggy,
+and rain. The matrix MP4 is a slideshow, not a motion/performance test.

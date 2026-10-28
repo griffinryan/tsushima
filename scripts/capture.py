@@ -19,8 +19,8 @@ def main():
     p.add_argument("--output", type=Path, default=ROOT / "captures" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     p.add_argument("--view", choices=["all", "meadow", "grove", "vista", "woodland"], default="all")
     p.add_argument("--wind-preset", choices=["calm", "cinematic", "strong"], default=None)
-    p.add_argument("--weather", choices=["clear", "cloudy", "foggy", "rain", "thunderstorm"], default="clear")
-    p.add_argument("--weather-transition-to", choices=["clear", "cloudy", "foggy", "rain", "thunderstorm"])
+    p.add_argument("--weather", choices=["clear", "cloudy", "foggy", "rain"], default="clear")
+    p.add_argument("--weather-transition-to", choices=["clear", "cloudy", "foggy", "rain"])
     p.add_argument("--weather-cycle", action="store_true")
     p.add_argument("--cloud-quality", choices=["half", "quarter"], default="half")
     p.add_argument("--duration", type=float, default=8)
@@ -31,7 +31,7 @@ def main():
     p.add_argument("--time-cycle", action="store_true")
     p.add_argument("--camera-travel", action="store_true")
     p.add_argument("--live-lighting-noise", action="store_true")
-    p.add_argument("--review-matrix", action="store_true", help="80 stills: four views × four times × five weather states")
+    p.add_argument("--review-matrix", action="store_true", help="64 stills: four views × four times × four weather states")
     p.add_argument("--look", choices=["baseline", "ethereal"], default="ethereal")
     p.add_argument("--exposure-ev100", type=float)
     a = p.parse_args()
@@ -83,14 +83,14 @@ def main():
         log_text = (output / f"{view}.log").read_text()
         if "VISUAL complete:" not in log_text or " ERROR " in log_text:
             raise RuntimeError(f"renderer validation failed: inspect {view}.log")
-        count = 80 if a.review_matrix else max(1, int(a.duration * a.capture_fps + .5))
+        count = 64 if a.review_matrix else max(1, int(a.duration * a.capture_fps + .5))
         if any(not (frames / f"{i:06}.png").is_file() for i in range(count)):
             raise RuntimeError(f"incomplete capture: inspect {output / (view + '.log')}")
         run(["ffmpeg", "-v", "error", "-framerate", a.capture_fps, "-i", frames / "%06d.png",
              "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", output / f"{view}.mp4"])
         if a.review_matrix:
             run(["ffmpeg", "-v", "error", "-i", frames / "%06d.png", "-vf",
-                 "scale=384:216,tile=5x4", "-frames:v", "4", output / "view-%02d.png"])
+                 "scale=384:216,tile=4x4", "-frames:v", "4", output / "view-%02d.png"])
         stride = max(1, count // 6)
         run(["ffmpeg", "-v", "error", "-i", frames / "%06d.png", "-vf",
              f"select=not(mod(n\\,{stride})),scale=640:-1,tile=3x2", "-frames:v", "1",

@@ -8,23 +8,15 @@ pub enum Weather {
     Cloudy,
     Foggy,
     Rain,
-    Thunderstorm,
 }
 impl Weather {
-    pub const ALL: [Self; 5] = [
-        Self::Clear,
-        Self::Cloudy,
-        Self::Foggy,
-        Self::Rain,
-        Self::Thunderstorm,
-    ];
+    pub const ALL: [Self; 4] = [Self::Clear, Self::Cloudy, Self::Foggy, Self::Rain];
     pub fn name(self) -> &'static str {
         match self {
             Self::Clear => "clear",
             Self::Cloudy => "cloudy",
             Self::Foggy => "foggy",
             Self::Rain => "rain",
-            Self::Thunderstorm => "thunderstorm",
         }
     }
     pub fn parse(s: &str) -> Self {
@@ -34,15 +26,14 @@ impl Weather {
             .unwrap_or_else(|| panic!("unknown weather: {s}"))
     }
     fn next(self) -> Self {
-        Self::ALL[(self as usize + 1) % 5]
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
     pub fn frame(self) -> Frame {
-        let (cover, density, sun, fog, rain, wind, storm) = match self {
-            Self::Clear => (0.25, 0.55, 65000., 0.0011, 0., 5.5, 0.),
-            Self::Cloudy => (0.64, 0.85, 42000., 0.0017, 0., 6.5, 0.),
-            Self::Foggy => (0.76, 0.65, 16000., 0.006, 0., 2.5, 0.),
-            Self::Rain => (0.90, 1.15, 28000., 0.0018, 0.55, 6., 0.),
-            Self::Thunderstorm => (0.98, 1.7, 18000., 0.0025, 1., 8., 1.),
+        let (cover, density, sun, fog, rain, wind) = match self {
+            Self::Clear => (0.25, 0.55, 65000., 0.0011, 0., 5.5),
+            Self::Cloudy => (0.64, 0.85, 42000., 0.0017, 0., 6.5),
+            Self::Foggy => (0.76, 0.65, 16000., 0.006, 0., 2.5),
+            Self::Rain => (0.90, 1.15, 28000., 0.0018, 0.55, 6.),
         };
         Frame {
             cover,
@@ -51,7 +42,6 @@ impl Weather {
             fog,
             rain,
             wind,
-            storm,
         }
     }
 }
@@ -63,7 +53,6 @@ pub struct Frame {
     pub fog: f32,
     pub rain: f32,
     pub wind: f32,
-    pub storm: f32,
 }
 impl Frame {
     fn mix(self, b: Self, t: f32) -> Self {
@@ -75,7 +64,6 @@ impl Frame {
             fog: l(self.fog, b.fog),
             rain: l(self.rain, b.rain),
             wind: l(self.wind, b.wind),
-            storm: l(self.storm, b.storm),
         }
     }
 }
@@ -89,7 +77,6 @@ pub struct WeatherState {
     hold: f32,
     pub seconds: f32,
     pub wetness: f32,
-    pub flash: f32,
     pub wind_locked: bool,
     manual_wind: bool,
     pub quarter: bool,
@@ -139,7 +126,6 @@ impl WeatherState {
             hold: 0.,
             seconds: 0.,
             wetness: if initial.frame().rain > 0. { 1. } else { 0. },
-            flash: 0.,
             wind_locked: false,
             manual_wind: false,
             quarter: false,
@@ -189,15 +175,6 @@ impl WeatherState {
         let wet = if self.frame.rain > 0.01 { 1. } else { 0. };
         let step = dt / if wet > self.wetness { 5. } else { 30. };
         self.wetness += (wet - self.wetness).clamp(-step, step);
-        // Repeatable irregular intervals, independent of frame rate and readback delays.
-        let cycle = (self.seconds / 19.).floor() as u32;
-        let delay = 4. + crate::terrain::random(591, cycle) * 8.;
-        let phase = self.seconds % 19. - delay;
-        self.flash = if (0.0..0.36).contains(&phase) {
-            (1. - phase / 0.36) * ((phase * 72.).sin().abs() * 0.65 + 0.35) * self.frame.storm
-        } else {
-            0.
-        };
     }
 }
 pub struct WeatherPlugin;
@@ -256,9 +233,9 @@ pub fn update(
     let f = state.frame;
     if !state.wind_locked && !state.manual_wind {
         wind.speed = f.wind;
-        wind.gust = 1.1 + f.storm * 0.2;
-        wind.turbulence = 0.35 + f.storm * 0.1;
-        wind.leaf_rate = 1.8 + f.storm * 0.7;
+        wind.gust = 1.1;
+        wind.turbulence = 0.35;
+        wind.leaf_rate = 1.8;
     }
 }
 
@@ -266,21 +243,31 @@ pub fn update(
 mod tests {
     use super::*;
     #[test]
+    fn supported_presets_parse_and_cycle() {
+        let mut current = Weather::Clear;
+        for name in ["clear", "cloudy", "foggy", "rain"] {
+            assert_eq!(Weather::parse(name), current);
+            current = current.next();
+        }
+        assert_eq!(current, Weather::Clear);
+        assert!(std::panic::catch_unwind(|| Weather::parse("thunderstorm")).is_err());
+    }
+    #[test]
     fn blend_endpoints_and_interrupt() {
         let mut s = WeatherState::new(Weather::Clear);
         s.select(Weather::Rain);
         s.tick(2.5);
         assert!((s.frame.rain - 0.275).abs() < 1e-5);
         let before = s.frame.rain;
-        s.select(Weather::Thunderstorm);
+        s.select(Weather::Clear);
         assert_eq!(s.frame.rain, before);
         s.tick(5.);
-        assert_eq!(s.frame.rain, 1.);
+        assert_eq!(s.frame.rain, 0.);
         assert_eq!(s.blend, 5.);
     }
     #[test]
     fn hold_wrap_pause_and_dry() {
-        let mut s = WeatherState::new(Weather::Thunderstorm);
+        let mut s = WeatherState::new(Weather::Rain);
         s.tick(120.);
         assert_eq!(s.target, Weather::Clear);
         s.tick(5.);
@@ -297,14 +284,13 @@ mod tests {
     fn deterministic() {
         let mut a = WeatherState::new(Weather::Rain);
         let mut b = WeatherState::new(Weather::Rain);
-        a.select(Weather::Thunderstorm);
-        b.select(Weather::Thunderstorm);
+        a.select(Weather::Foggy);
+        b.select(Weather::Foggy);
         for _ in 0..1200 {
             a.tick(1. / 60.);
             b.tick(0.);
             b.tick(1. / 60.);
         }
-        assert_eq!(a.flash, b.flash);
         assert_eq!(a.frame.cover, b.frame.cover);
         assert_eq!(a.wetness, b.wetness);
     }
