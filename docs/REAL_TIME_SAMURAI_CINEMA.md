@@ -13,6 +13,50 @@ was not needed. Static cloud imagery was inspected directly. Animated examples
 are described only to the extent supported by the notes, not claimed as independently
 reviewed video. This is not source-code access or a reconstruction of proprietary assets.
 
+## Current categorical audit — 2026-10-28
+
+This table supersedes the implementation column in the historical cloud reading
+map below. Source: the linked HTML presentation and its speaker notes; section
+numbers use the existing one-based HTML index. Source algorithms and our
+adaptations are intentionally distinguished.
+
+| Sections | Category | Current implementation | Remaining work / acceptance |
+| --- | --- | --- | --- |
+| 1–11 | Art direction | Ethereal look, live F4 authoring and persistent profiles | Author the final style after performance recovery; fixed-exposure and full-look comparisons |
+| 12–23 | Diffuse probe topology | Streamed regular grid | Tetrahedral location overrides are deferred; they are lighting volumes, not foliage LOD |
+| 24–42 | Sky transfer and bounce | SH visibility and eight one-bounce transfer samples | Compare shaded canopy and cloud transitions; no multi-bounce claim |
+| 43–49 | Directionality and deringing | Degree-two irradiance, negative-value clamps | Explicit directionality boost and nonlinear deringing remain absent |
+| 50–60 | Leakage, limitations, performance | Outdoor static porous proxies | Interior masks deferred; inspect tile edges and thin occluders |
+| 61–81 | Local specular relighting | Shared sky radiance cubemap and angular filtering | Captured local geometry, depth-cube shadows and parallax correction deferred |
+| 82–94 | Atmospheric illumination and color | Bevy Earth medium, shared completed sky-view LUT | Fitted Rayleigh basis and shared phase-independent volume illumination remain absent |
+| 95–102 | Clouds | Per-view march, mip/erosion filtering, depth-dependent phase | Inspect silver lining, interior contrast and moving cloud-shadow coherence |
+| 103–120 | Haze | Terrain-relative froxels, cloud/geometric shadows, prefix integration | Sky-background termination, far aerosol layer and composition order remain outstanding |
+| 121–126 | Particles | Rain still uses assigned color | Shared incident lighting and fog-particle scattering compensation remain outstanding |
+| 127–147 | Exposure and local contrast | Illumination-driven exposure and bilateral/Gaussian contrast | Preserve material calibration; inspect halos and horizon gradients |
+| 148–163 | Display color and white balance | Modified AP1, rational filmic curve, Bradford adaptation | Test hue trajectories and white adaptation independently of atmosphere |
+| 164–177 | Low-light perception | Approximate rod/cone model | Retain documented calibration limits; inspect moonlit foliage and bright regions |
+| 178–183 | References | Primary research trail retained | Companion grass research supplies vegetation geometry/shading evidence |
+
+The fitted Rayleigh basis is a spectral approximation for atmospheric transport.
+It is not the modified AP1 space already used by our display transform. Correct
+implementation requires converting both radiance and transmittance operators;
+merely substituting three scattering coefficients would be incorrect.
+
+The new column integration computes each haze segment once, retaining the previous
+prefix output and full-resolution composition. It does not implement the pending
+background/shaft changes. The current quality defaults remain unchanged.
+
+### Delivery gates
+
+1. Establish a valid current baseline and pass quick performance cases at native
+   1080p, 4× MSAA, half-resolution clouds and existing foliage coverage.
+2. Implement atmosphere/color conversions, then shared cloud/haze/particle light.
+3. Author the cinematic profiles and focal plume/flower habitats.
+4. Pass matched visual/motion review and the repeated full performance matrix.
+
+Only performance optimizations/infrastructure and authoring groundwork have been changed
+so far; this document does not claim completion of the later gates.
+
 ## Reading map and implications for this renderer
 
 The talk's architecture connects sky illumination, world lighting, atmospheric

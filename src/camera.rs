@@ -349,7 +349,7 @@ pub fn hud(
         lighting.hour, lighting.speed
     ));
     text.0.push_str(&format!(
-        "\nWeather: {} · {} · blend {:.1}/5s\nN next weather · P hold/resume cycle",
+        "\nWeather: {} · {} · blend {:.1}/5s\nN next weather · P hold/resume cycle · F4 lighting",
         weather.target.name(),
         if weather.automatic { "AUTO" } else { "HELD" },
         weather.blend

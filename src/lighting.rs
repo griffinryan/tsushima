@@ -101,6 +101,7 @@ pub fn update(
     options: Res<crate::camera::RunOptions>,
     mut lighting: ResMut<Lighting>,
     mut look: ResMut<crate::look::LookSettings>,
+    authoring: Option<Res<crate::lighting_profile::Authoring>>,
     gpu: Res<crate::weather_render::WeatherGpu>,
     mut looks: Query<
         (
@@ -145,6 +146,11 @@ pub fn update(
     }
     lighting.evaluate(weather.frame.sun);
     look.evaluate(lighting.hour);
+    if look.ethereal
+        && let Some(authoring) = authoring
+    {
+        authoring.apply(&mut look, lighting.hour, weather.weights);
+    }
     // Preserve adaptation relative to the celestial clock during accelerated reviews.
     let adaptation_rate = if look.ethereal && !lighting.held {
         (1440. / lighting.day_length * lighting.speed).max(1.)

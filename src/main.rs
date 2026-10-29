@@ -7,6 +7,7 @@ mod haze;
 mod impostor;
 mod leaves;
 mod lighting;
+mod lighting_profile;
 mod look;
 mod look_render;
 mod probe_upload;
@@ -28,7 +29,7 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista|woodland  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n--weather clear|cloudy|foggy|rain  --weather-hold  --weather-cycle\n--weather-transition-to STATE (2s delay; 5s in benchmarks)  --cloud-quality half|quarter\n--review-matrix  Capture all views/times/weather (with --visual-test)\n--look baseline|ethereal  --exposure-ev100 EV\n--time-of-day HOUR  --day-length SECONDS  --time-hold  --time-cycle  --camera-travel (visual tests)\n--benchmark-stationary  Hold camera still to isolate transition timing\n--benchmark-path  Follow the woodland path\n--benchmark-output PATH  Write raw wall-clock CSV (new file)\n--profile-gpu  Diagnostic GPU spans and CPU render timings\n--benchmark-skip haze,look,probes,clouds,environment  Diagnostic isolation only\n\nWASD move, RMB look, F fly, 1–4 bookmarks, arrows wind, N next weather, P hold weather, Space pause, F1 controls, T hold time, [ ] hour, , . time speed, F3 lighting diagnostics."
+            "Autumn — native wind-driven landscape\n\ncargo run --release [-- --smoke --capture | --benchmark]\n\n--smoke      Run 720 frames and require GPU parity validation\n--capture    Save captures/overview.png at frame 600\n--benchmark  Run a 15-second performance sample (--duration overrides)\n--visual-test  Deterministic PNG sequence (exclusive run mode)\n--view meadow|grove|vista|woodland  --wind-preset calm|cinematic|strong\n--output PATH  --duration SECONDS  --capture-fps FPS (divisor of 60)\n--weather clear|cloudy|foggy|rain  --weather-hold  --weather-cycle\n--weather-transition-to STATE (2s delay; 5s in benchmarks)  --cloud-quality half|quarter\n--review-matrix  Capture all views/times/weather (with --visual-test)\n--look baseline|ethereal  --exposure-ev100 EV\n--lighting-profile PATH  --lighting-panel (F4 toggles live controls)\n--time-of-day HOUR  --day-length SECONDS  --time-hold  --time-cycle  --camera-travel (visual tests)\n--benchmark-stationary  Hold camera still to isolate transition timing\n--benchmark-path  Follow the woodland path\n--benchmark-output PATH  Write raw wall-clock CSV (new file)\n--profile-gpu  Diagnostic GPU spans and CPU render timings\n--benchmark-skip haze,look,probes,clouds,environment  Diagnostic isolation only\n\nWASD move, RMB look, F fly, 1–4 bookmarks, arrows wind, N next weather, P hold weather, Space pause, F1 controls, T hold time, [ ] hour, , . time speed, F3 lighting diagnostics."
         );
         return;
     }
@@ -100,6 +101,7 @@ fn main() {
     .insert_resource(weather::WeatherState::parse(&args))
     .insert_resource(lighting::Lighting::parse(&args))
     .insert_resource(look::LookSettings::parse(&args))
+    .insert_resource(lighting_profile::Authoring::parse(&args))
     .insert_resource(Time::<Fixed>::from_hz(60.0))
     .insert_resource(wind::WindSettings::preset(preset))
     .init_resource::<wind::WindClock>()
@@ -125,6 +127,7 @@ fn main() {
     .add_plugins(gpu_profile::GpuProfilePlugin)
     .add_plugins((
         weather::WeatherPlugin,
+        lighting_profile::AuthoringPlugin,
         haze::HazePlugin,
         look_render::LookPlugin,
         sky_relight::SkyRelightPlugin,

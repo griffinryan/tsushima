@@ -16,6 +16,7 @@ use bevy::{
         view::ViewTarget,
     },
 };
+use std::sync::Mutex;
 pub struct LookPlugin;
 impl Plugin for LookPlugin {
     fn build(&self, app: &mut App) {
@@ -38,6 +39,7 @@ struct LookView {
     pipelines: Vec<CachedRenderPipelineId>,
     textures: Vec<TextureView>,
     sampler: Sampler,
+    bindings: Mutex<Vec<((TextureViewId, BufferId), Vec<BindGroup>)>>,
 }
 fn prepare(
     gpu: Res<WeatherGpu>,
@@ -124,6 +126,7 @@ fn prepare(
             })
             .collect();
         commands.entity(entity).insert(LookView {
+            bindings: Mutex::new(Vec::new()),
             layout,
             pipelines,
             textures,
@@ -171,36 +174,54 @@ fn render(
         return;
     }
     let post = target.post_process_write();
+    // The HDR source alternates between two persistent textures. Cache both sets;
+    // resource replacement (resize/buffer growth) invalidates by identity.
+    let key = (post.source.id(), params.buffer.id());
+    let mut bindings = look.bindings.lock().unwrap();
+    let index = if let Some(index) = bindings.iter().position(|(k, _)| *k == key) {
+        index
+    } else {
+        if bindings.len() >= 2 {
+            bindings.clear();
+        }
+        let groups = (0..7)
+            .map(|i| {
+                let source = match i {
+                    1 => &look.textures[0],
+                    2 => &look.textures[1],
+                    4 => &look.textures[3],
+                    5 => &look.textures[4],
+                    _ => post.source,
+                };
+                // Do not bind a texture as both attachment and sampled input, even if the entry point ignores it.
+                let grid = if i == 6 {
+                    &look.textures[2]
+                } else {
+                    post.source
+                };
+                let wide = if i == 6 {
+                    &look.textures[5]
+                } else {
+                    post.source
+                };
+                ctx.render_device().create_bind_group(
+                    "look",
+                    &cache.get_bind_group_layout(&look.layout),
+                    &BindGroupEntries::sequential((
+                        source,
+                        grid,
+                        wide,
+                        &look.sampler,
+                        params.buffer.as_entire_binding(),
+                    )),
+                )
+            })
+            .collect();
+        bindings.push((key, groups));
+        bindings.len() - 1
+    };
     for (i, pipeline) in pipelines.iter().enumerate() {
-        let source = match i {
-            1 => &look.textures[0],
-            2 => &look.textures[1],
-            4 => &look.textures[3],
-            5 => &look.textures[4],
-            _ => post.source,
-        };
-        // Do not bind a texture as both attachment and sampled input, even if the entry point ignores it.
-        let grid = if i == 6 {
-            &look.textures[2]
-        } else {
-            post.source
-        };
-        let wide = if i == 6 {
-            &look.textures[5]
-        } else {
-            post.source
-        };
-        let bind = ctx.render_device().create_bind_group(
-            "look",
-            &cache.get_bind_group_layout(&look.layout),
-            &BindGroupEntries::sequential((
-                source,
-                grid,
-                wide,
-                &look.sampler,
-                params.buffer.as_entire_binding(),
-            )),
-        );
+        let bind = &bindings[index].1[i];
         let output = if i == 6 {
             post.destination
         } else {
@@ -233,7 +254,7 @@ fn render(
                 ..default()
             });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
     gpu.look_ready

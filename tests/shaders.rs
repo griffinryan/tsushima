@@ -193,6 +193,7 @@ fn weather_shaders_compile() {
 
 #[test]
 fn haze_compiles() {
+    compile("assets/shaders/haze_integrate.wgsl", &[]);
     compile("assets/shaders/haze.wgsl", &["MULTISAMPLED"]);
     compile("assets/shaders/haze.wgsl", &[]);
 }

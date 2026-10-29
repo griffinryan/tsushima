@@ -34,6 +34,7 @@ def main():
     p.add_argument("--review-matrix", action="store_true", help="64 stills: four views × four times × four weather states")
     p.add_argument("--look", choices=["baseline", "ethereal"], default="ethereal")
     p.add_argument("--exposure-ev100", type=float)
+    p.add_argument("--lighting-profile", type=Path)
     a = p.parse_args()
     if not 0 < a.duration <= 120 or a.capture_fps not in (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60):
         p.error("duration must be (0,120]; fps must divide 60")
@@ -59,6 +60,8 @@ def main():
         frames.mkdir()
         weather_args = ["--weather", a.weather, "--cloud-quality", a.cloud_quality, "--time-of-day", str(a.time_of_day), "--day-length", str(a.day_length)]
         weather_args += ["--look", a.look]
+        if a.lighting_profile:
+            weather_args += ["--lighting-profile", str(a.lighting_profile.resolve())]
         if a.review_matrix:
             weather_args += ["--review-matrix"]
         if a.exposure_ev100 is not None:

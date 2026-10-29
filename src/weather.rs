@@ -71,6 +71,8 @@ impl Frame {
 pub struct WeatherState {
     pub target: Weather,
     pub frame: Frame,
+    pub weights: [f32; 4],
+    from_weights: [f32; 4],
     from: Frame,
     pub blend: f32,
     pub automatic: bool,
@@ -120,6 +122,8 @@ impl WeatherState {
         Self {
             target: initial,
             frame: initial.frame(),
+            weights: std::array::from_fn(|i| if i == initial as usize { 1. } else { 0. }),
+            from_weights: std::array::from_fn(|i| if i == initial as usize { 1. } else { 0. }),
             from: initial.frame(),
             blend: 5.,
             automatic: true,
@@ -136,6 +140,7 @@ impl WeatherState {
     }
     pub fn select(&mut self, target: Weather) {
         self.from = self.frame;
+        self.from_weights = self.weights;
         self.target = target;
         self.blend = 0.;
         self.hold = 0.;
@@ -165,6 +170,11 @@ impl WeatherState {
         if self.blend < 5. {
             self.blend = (self.blend + dt).min(5.);
             let t = self.blend / 5.;
+            let smooth = t * t * (3. - 2. * t);
+            self.weights = std::array::from_fn(|i| {
+                let target = if i == self.target as usize { 1. } else { 0. };
+                self.from_weights[i] + (target - self.from_weights[i]) * smooth
+            });
             self.frame = self.from.mix(self.target.frame(), t * t * (3. - 2. * t));
         } else if self.automatic {
             self.hold += dt;
@@ -259,12 +269,16 @@ mod tests {
         s.select(Weather::Rain);
         s.tick(2.5);
         assert!((s.frame.rain - 0.275).abs() < 1e-5);
+        assert_eq!(s.weights, [0.5, 0., 0., 0.5]);
+        let before_weights = s.weights;
         let before = s.frame.rain;
         s.select(Weather::Clear);
         assert_eq!(s.frame.rain, before);
+        assert_eq!(s.weights, before_weights);
         s.tick(5.);
         assert_eq!(s.frame.rain, 0.);
         assert_eq!(s.blend, 5.);
+        assert_eq!(s.weights, [1., 0., 0., 0.]);
     }
     #[test]
     fn hold_wrap_pause_and_dry() {

@@ -4855,6 +4855,8 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "naga_oil",
+ "serde",
+ "serde_json",
  "wgpu",
 ]
 

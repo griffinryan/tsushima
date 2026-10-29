@@ -1,4 +1,4 @@
-#import bevy_pbr::{mesh_functions, view_transformations::position_world_to_clip}
+#import bevy_pbr::{mesh_functions, view_transformations::position_world_to_clip, mesh_view_bindings::view}
 #import tsushima::wind::{sample_wind, tree_bend, terrain_height, branch_rotation}
 #ifdef PREPASS_PIPELINE
 #import bevy_pbr::prepass_io::{Vertex, VertexOutput}
@@ -44,6 +44,17 @@ fn vertex(v:Vertex)->VertexOutput {
         // Fully faded blades were degenerate triangles. Skip their deformation
         // in every pass without altering any surviving silhouette or depth.
         if visibility<=0. || blade.w<=0. {out.position=vec4(2.,2.,2.,1.);return out;}
+        // Reject only when the complete blade AABB is outside this pass's frustum.
+        // Cubic control points lie within height h of the root; maximum compensated
+        // half-width is < 0.20 m. The 0.25 m padding covers both grass and seed heads.
+        // Using the active view also preserves blades visible only to shadow cameras.
+        let clip=view.clip_from_world*vec4(root,1.);
+        let extent=(abs(view.clip_from_world[0])+abs(view.clip_from_world[1])+abs(view.clip_from_world[2]))*(blade.w+0.25);
+        if clip.x+clip.w < -extent.x-extent.w || clip.w-clip.x < -extent.x-extent.w ||
+           clip.y+clip.w < -extent.y-extent.w || clip.w-clip.y < -extent.y-extent.w ||
+           clip.z < -extent.z || clip.w-clip.z < -extent.w-extent.z {
+            out.position=vec4(2.,2.,2.,1.);return out;
+        }
         let w=sample_wind(root-vec3(wind[5].x,0.,wind[5].y),wind[0].w,wind[0].xy,wind[0].z,wind[1].x,wind[1].y);
         let phase=shape.w*62.83;
         let sway=sin(wind[0].w*2.6+phase)*0.10*wind[3].y*min(length(w)*0.2,1.0);

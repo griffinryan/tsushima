@@ -221,3 +221,30 @@ GPU timestamps and CPU render/preparation diagnostics. GPU spans may overlap on 
 do not sum them or treat CPU encoding time as GPU execution time. Timestamp readback
 is disabled by default. `--benchmark-skip haze,look,probes,clouds,environment` accepts
 any subset for diagnostic isolation only and deliberately changes the image. Additional isolation names are `shadows`, `contact`, `grass`, `trees`, and `terrain`.
+
+
+### Live lighting authoring
+
+F4 opens the lighting panel. Adjustments persist across time-of-day evaluation.
+Save/Load/Reset operate on `lighting-profile.json` by default; choose another file
+with `--lighting-profile PATH`. `--lighting-panel` opens the panel at startup,
+including for a performance check. Invalid loads leave the active profile intact.
+The baseline look ignores these ethereal-look adjustments; fixed EV100 retains
+precedence over exposure compensation.
+
+Profiles are versioned JSON. `controls` contains twelve values in this order:
+exposure stops, broad contrast, detail contrast, white red/green/blue, bloom,
+haze height, haze phase, haze density, diffuse bounce, and night response.
+Exposure and phase are additive; all others multiply the evaluated look.
+Neutral is `[0,1,1,1,1,1,1,1,0,1,1,1]`.
+`time_keys` contains ascending `{ "hour": 0, "controls": [...] }` entries,
+interpolated cyclically through midnight. `weather_controls` contains four control
+arrays in clear/cloudy/foggy/rain order. Weather adjustments use the same continuous
+blend weights as weather, including interrupted transitions. The panel edits the
+base controls; edit keys/weather arrays in the file and use Load to apply them.
+
+Both capture and benchmark scripts accept `--lighting-profile PATH`. Captures
+record the authored profile, overrides, weather weights and evaluated look;
+benchmarks copy supplied profiles and include the effective profile in renderer logs.
+The atmospheric Rayleigh basis, shared particle lighting and focal flower content
+remain later implementation stages; see the current research audit.

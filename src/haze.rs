@@ -1,4 +1,4 @@
-//! Two-pass froxel haze: 128×64×64 cells, stored in a 2D atlas.
+//! Scatter, linear-time column integration, and composition of froxel haze: 128×64×64 cells, stored in a 2D atlas.
 use crate::weather_render::WeatherGpu;
 use bevy::shader::ShaderDefVal;
 use bevy::{
@@ -37,15 +37,21 @@ impl Plugin for HazePlugin {
 #[derive(Component)]
 struct HazeView {
     viewport: UVec4,
-    visibility_id: BufferId,
+    resources: (
+        BufferId,
+        BufferId,
+        BufferId,
+        TextureViewId,
+        TextureViewId,
+        TextureViewId,
+    ),
     scatter: CachedRenderPipelineId,
     composite: CachedRenderPipelineId,
-    integrate: CachedRenderPipelineId,
+    integrate: CachedComputePipelineId,
     scatter_bind: BindGroup,
     composite_bind: BindGroup,
     integrate_bind: BindGroup,
     atlas: TextureView,
-    integrated: TextureView,
 }
 fn prepare(
     mut commands: Commands,
@@ -72,9 +78,15 @@ fn prepare(
         return;
     };
     for (entity, view, depth, old) in &views {
-        if old.is_some_and(|h| {
-            h.viewport == view.viewport && h.visibility_id == visibility.buffer.id()
-        }) {
+        let resources = (
+            weather.buffer.id(),
+            visibility.buffer.id(),
+            irradiance.buffer.id(),
+            shadows.texture_view.id(),
+            sky.texture_view.id(),
+            depth.view().id(),
+        );
+        if old.is_some_and(|h| h.viewport == view.viewport && h.resources == resources) {
             continue;
         }
         let Some(key) = keys.get(&view.retained_view_entity) else {
@@ -125,7 +137,9 @@ fn prepare(
                     sample_count: 1,
                     dimension: TextureDimension::D2,
                     format: TextureFormat::Rgba16Float,
-                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+                    usage: TextureUsages::TEXTURE_BINDING
+                        | TextureUsages::RENDER_ATTACHMENT
+                        | TextureUsages::STORAGE_BINDING,
                     view_formats: &[],
                 })
                 .create_view(&TextureViewDescriptor::default())
@@ -150,7 +164,28 @@ fn prepare(
             )
         };
         let scatter_bind = bind(&shadows.texture_view, &shadows.texture_view);
-        let integrate_bind = bind(&atlas, &shadows.texture_view);
+        let integrate_layout = BindGroupLayoutDescriptor::new(
+            "haze column integration",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::COMPUTE,
+                (
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                ),
+            ),
+        );
+        let integrate_bind = device.create_bind_group(
+            "haze column integration",
+            &cache.get_bind_group_layout(&integrate_layout),
+            &BindGroupEntries::sequential((&atlas, &integrated)),
+        );
+        let integrate = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("haze column integration".into()),
+            layout: vec![integrate_layout],
+            shader: assets.load("shaders/haze_integrate.wgsl"),
+            entry_point: Some("integrate".into()),
+            ..default()
+        });
         let composite_bind = bind(&atlas, &integrated);
         let shader = assets.load("shaders/haze.wgsl");
         let mut defs = vec![ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 1)];
@@ -190,9 +225,9 @@ fn prepare(
         };
         commands.entity(entity).insert(HazeView {
             viewport: view.viewport,
-            visibility_id: visibility.buffer.id(),
+            resources,
             scatter: pipeline("scatter", TextureFormat::Rgba16Float, None),
-            integrate: pipeline("integrate", TextureFormat::Rgba16Float, None),
+            integrate,
             composite: pipeline(
                 "composite",
                 view.target_format,
@@ -202,7 +237,6 @@ fn prepare(
             composite_bind,
             integrate_bind,
             atlas,
-            integrated,
         });
     }
 }
@@ -221,7 +255,7 @@ fn render_haze(
     }
     let (Some(scatter), Some(integrate), Some(composite)) = (
         cache.get_render_pipeline(haze.scatter),
-        cache.get_render_pipeline(haze.integrate),
+        cache.get_compute_pipeline(haze.integrate),
         cache.get_render_pipeline(haze.composite),
     ) else {
         return;
@@ -243,19 +277,6 @@ fn render_haze(
             },
         ),
         (
-            integrate,
-            &haze.integrate_bind,
-            RenderPassColorAttachment {
-                view: &haze.integrated,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Clear(default()),
-                    store: StoreOp::Store,
-                },
-            },
-        ),
-        (
             composite,
             &haze.composite_bind,
             target.get_color_attachment(),
@@ -264,11 +285,21 @@ fn render_haze(
     .into_iter()
     .enumerate()
     {
+        if i == 1 {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("haze column integration"),
+                    timestamp_writes: profile.compute("haze_integrate"),
+                });
+            pass.set_pipeline(integrate);
+            pass.set_bind_group(0, &haze.integrate_bind, &[]);
+            pass.dispatch_workgroups(16, 8, 1);
+        }
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
-                timestamp_writes: profile
-                    .render(["haze_scatter", "haze_integrate", "haze_composite"][i]),
+                timestamp_writes: profile.render(["haze_scatter", "haze_composite"][i]),
                 label: Some("haze"),
                 color_attachments: &[Some(attachment)],
                 ..default()

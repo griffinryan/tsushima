@@ -25,6 +25,8 @@ def main():
     p.add_argument('--repeats', type=int, default=3)
     p.add_argument('--profile-gpu', action='store_true')
     p.add_argument('--no-build', action='store_true')
+    p.add_argument('--lighting-profile', type=Path)
+    p.add_argument('--lighting-panel', action='store_true')
     a = p.parse_args()
     if a.repeats < 1: p.error('repeats must be positive')
     out = a.output.resolve()
@@ -39,6 +41,12 @@ def main():
                     sources={str(f.relative_to(ROOT)):hashlib.sha256(f.read_bytes()).hexdigest()
                              for folder in ['src','assets/shaders'] for f in sorted((ROOT/folder).glob('*')) if f.is_file()},
                     suite=a.suite, repeats=a.repeats, profile_gpu=a.profile_gpu, skip=a.skip, case=a.case, resolution=[1920,1080])
+    if a.lighting_profile:
+        a.lighting_profile = a.lighting_profile.resolve()
+        profile_bytes = a.lighting_profile.read_bytes()
+        (out/'lighting-profile.json').write_bytes(profile_bytes)
+        metadata['lighting_profile_sha256'] = hashlib.sha256(profile_bytes).hexdigest()
+    metadata['lighting_panel'] = a.lighting_panel
     (out/'metadata.json').write_text(json.dumps(metadata, indent=2))
     (out/'source.diff').write_text(run(['git','diff'],capture_output=True,text=True).stdout)
     cases=[]
@@ -63,10 +71,17 @@ def main():
         for repeat in range(a.repeats):
             key=f'{name}-{repeat+1}'
             command=[str(binary),'--benchmark','--duration',str(duration),'--benchmark-output',str(out/f'{key}.csv'),*flags]
+            if a.lighting_profile: command += ['--lighting-profile', str(a.lighting_profile)]
+            if a.lighting_panel: command += ['--lighting-panel']
             if a.profile_gpu: command+=['--profile-gpu']
             if a.skip: command+=['--benchmark-skip',a.skip]
             with (out/f'{key}.log').open('w') as log:
                 run(command,stdout=log,stderr=subprocess.STDOUT,timeout=duration+240)
+            if not (out/f'{key}.csv').exists():
+                results.append({'case': key, 'pass': False, 'error': 'Renderer exited before measurement; inspect log', 'command': command})
+                (out/'results.json').write_text(json.dumps(results,indent=2))
+                print(f'{key}: no measured frames; inspect {out}/{key}.log', flush=True)
+                return 1
             with (out/f'{key}.csv').open() as f: rows=list(csv.DictReader(f))
             values=[float(r['frame_ms']) for r in rows]
             assert values, f'No measured frames: {key}'

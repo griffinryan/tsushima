@@ -98,6 +98,7 @@ pub fn update(
     mut lighting: ResMut<crate::lighting::Lighting>,
     mut weather: ResMut<crate::weather::WeatherState>,
     mut look: ResMut<crate::look::LookSettings>,
+    authoring: Option<Res<crate::lighting_profile::Authoring>>,
     gpu: Res<crate::weather_render::WeatherGpu>,
     test: Option<ResMut<VisualTest>>,
     options: Res<RunOptions>,
@@ -126,6 +127,11 @@ pub fn update(
         weather.wind_locked = locked;
         lighting.evaluate(weather.frame.sun);
         look.evaluate(lighting.hour);
+        if let Some(a) = &authoring
+            && look.ethereal
+        {
+            a.apply(&mut look, lighting.hour, weather.weights);
+        }
         lighting.ev100 = look
             .fixed_ev
             .unwrap_or(lighting.target_exposure() - look.compensation);
@@ -181,6 +187,14 @@ pub fn update(
             return;
         }
         test.started = true;
+        if let Some(a) = &authoring {
+            let metadata = serde_json::json!({"profile": a.profile, "overrides": a.overrides.0, "weather_weights":weather.weights});
+            std::fs::write(
+                test.output.join("lighting-profile.json"),
+                serde_json::to_vec_pretty(&metadata).expect("serialize lighting profile"),
+            )
+            .expect("write lighting profile");
+        }
         if test.matrix {
             std::fs::write(test.output.join(format!("{:06}.txt",test.frame)),format!("view={}\nhour={}\nweather={}\nexposure_ev100={}\n{look:#?}\nprobe_generation={}\n",test.view,lighting.hour,weather.target.name(),lighting.ev100,streaming.probe_generation)).expect("write matrix case");
         }

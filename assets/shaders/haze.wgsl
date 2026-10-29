@@ -37,20 +37,6 @@ fn cell_at(uv:vec2<f32>,k:u32)->vec4<f32>{
  let xy=clamp(uv*vec2(128.,64.),vec2(0.5),vec2(127.5,63.5));
  return textureSampleLevel(froxels,cloud_sampler,vec2(xy.x,(xy.y+f32(k)*64.))/vec2(128.,4096.),0.);
 }
-// Inclusive prefix integral at froxel centers. Full-resolution composition only
-// evaluates the last, depth-clipped segment, retaining the actual scene depth.
-@fragment fn integrate(@builtin(position) frag:vec4<f32>)->@location(0) vec4<f32> {
- let cell=vec2<u32>(frag.xy);let last=cell.y/64u;
- var trans=1.;var color=vec3(0.);
- var lo=0.5;
- for(var k=0u;k<=last;k++) {
-  let hi=slice_distance(f32(k+1u));
-  let value=textureLoad(froxels,vec2<i32>(i32(cell.x),i32(cell.y%64u+k*64u)),0);
-  let segment=exp(-value.a*(hi-lo));
-  color+=trans*(1.-segment)*value.rgb;trans*=segment;lo=hi;
- }
- return vec4(color,trans);
-}
 @fragment fn composite(@builtin(position) frag:vec4<f32>)->@location(0) vec4<f32> {
  if weather[8].y>0.5 {return vec4(0.);}
  let pixel=vec2<i32>(frag.xy);

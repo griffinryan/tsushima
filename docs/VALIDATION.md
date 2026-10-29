@@ -555,3 +555,53 @@ The acceptance suite runs the 64 stationary combinations plus traversal, woodlan
 travel, clear↔rain transitions, and a day/night cycle three times each. Both whole-run
 and weather-phase p95 must pass. It writes provenance, raw CSVs, and JSON results;
 profiling/isolation results are never marked as acceptance passes.
+
+
+## Lighting review groundwork — 2026-10-28 (UTC logs October 29)
+
+The full cinematic lighting plan is **not complete**, and 60 fps is **not achieved**.
+Native runs were deferred at the user's request after the diagnostics below.
+
+Implemented groundwork:
+
+- Haze integration now evaluates each column once in compute: 64 segments instead
+  of 2,080 repeated segment evaluations per column. Density, grid dimensions,
+  integration order, half-float output and composition are retained.
+- Weather, haze and display bind groups are cached by resource identity. Haze
+  invalidation covers depth, sky, cloud, weather, visibility and irradiance resources.
+- Grass rejects conservative full-blade bounds outside the active pass frustum
+  before wind/curve deformation. Coverage, density, distance and shadows remain enabled.
+- F4 authoring separates saved profiles and transient overrides from evaluated look
+  values. Cyclic time keys and continuous weather weights include interrupted blends.
+  Capture metadata and benchmark logs preserve profiles; benchmark scripts now
+  report premature renderer exits as failed runs instead of missing-file tracebacks.
+
+Automated checks: 35 Rust tests and eight shader-composition tests pass; Clippy
+with warnings denied passes. Shader tests cover visible, depth and shadow grass
+variants, both haze MSAA paths, and the column integration compute shader.
+
+An intermediate native build completed the 720-frame GPU smoke run, all existing
+GPU parity checks and a screenshot. The screenshot was inspected. This run predates
+conservative grass rejection and display-binding caching; those later changes still
+need native visual/motion validation. No performance claim comes from smoke timing.
+
+All diagnostic cases below used woodland, clear weather, 16:00, native 1080p,
+4× MSAA and half-resolution clouds, with 30-second warm-up and 20-second measurement.
+
+| Case | Median | p95 | Evidence |
+| --- | ---: | ---: | --- |
+| Full renderer, unprofiled | 33.14 ms | 42.89 ms | `captures/lighting-column-full/` |
+| Grass hidden (diagnostic only) | 25.11 ms | 34.93 ms | `captures/lighting-column-without-grass/` |
+| Haze skipped (diagnostic only) | 33.22 ms | 42.19 ms | `captures/lighting-column-without-haze/` |
+| Shadows disabled (diagnostic only) | 25.85 ms | 43.21 ms | `captures/lighting-column-without-shadows/` |
+| Full renderer with profiling | 33.84 ms | 49.24 ms | `captures/lighting-column-profile/` |
+
+These are single short samples, not repeated acceptance results. They precede the
+last display-binding and grass-culling changes. Profiling reports the new integration
+pass near 0.16 ms mean; overlapping Metal render spans must not be summed.
+The initial baseline attempt was interrupted by an incompatible in-progress shader
+edit; its successor closed before warm-up. Neither is a complete baseline suite.
+
+Remaining gates: final native smoke and F4 interaction checks, matched motion/stills,
+then quick benchmarks before the repeated full matrix. Rayleigh-basis transport,
+shared particle lighting, background shafts and focal flowers remain unimplemented.
