@@ -1,8 +1,9 @@
 use crate::{
-    camera::Explorer,
-    foliage::{self, FoliageAssets, FoliageMaterial, PATCH, TreePlacement},
+    foliage::{self, FoliageAssets, PATCH, TreePlacement},
+    render::materials::FoliageMaterial,
+    render::wind::WindBuffer,
+    runtime::PrimaryView,
     terrain::{self, TILE, WORLD_HALF},
-    wind::WindBuffer,
 };
 use bevy::{
     camera::{
@@ -17,9 +18,9 @@ use bevy::{
 use std::collections::{HashMap, HashSet};
 
 #[derive(Resource)]
-pub struct TerrainMaterial(pub Handle<crate::weather::SurfaceMaterial>);
+pub(crate) struct TerrainMaterial(pub Handle<crate::render::materials::SurfaceMaterial>);
 #[derive(Resource)]
-pub struct Trees(pub Vec<TreePlacement>);
+pub(crate) struct Trees(pub Vec<TreePlacement>);
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
 enum Key {
     Terrain(i32, i32),
@@ -41,7 +42,7 @@ pub struct Streaming {
     pub completed: u64,
     pub peak_resident: usize,
     pub quality: usize,
-    pub probe_data: Vec<Vec4>,
+    pub(crate) probe_data: Vec<Vec4>,
     probe_slots: HashMap<Key, usize>,
     pub probe_clock: f32,
     pub probe_generation: u32,
@@ -49,6 +50,9 @@ pub struct Streaming {
     pub stream_ms: f32,
 }
 impl Streaming {
+    pub fn visibility_bytes(&self) -> usize {
+        self.probe_data.len() * 16
+    }
     pub fn probes_ready(&self) -> bool {
         self.pending.is_empty()
             && self
@@ -67,14 +71,14 @@ fn key_center(k: Key) -> Vec2 {
     }
 }
 
-pub fn setup(
+pub(crate) fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<crate::weather::SurfaceMaterial>>,
+    mut materials: ResMut<Assets<crate::render::materials::SurfaceMaterial>>,
     weather: Res<crate::weather_render::WeatherGpu>,
     assets: Res<FoliageAssets>,
 ) {
-    let terrain = materials.add(crate::weather::SurfaceMaterial {
+    let terrain = materials.add(crate::render::materials::SurfaceMaterial {
         base: StandardMaterial {
             perceptual_roughness: 1.0,
             reflectance: 0.1,
@@ -82,7 +86,7 @@ pub fn setup(
             cull_mode: None,
             ..default()
         },
-        extension: crate::weather::Surface {
+        extension: crate::render::materials::Surface {
             weather: weather.buffer.clone(),
             cloud_shadows: weather.shadows.clone(),
             sky_visibility: weather.visibility.clone(),
@@ -189,12 +193,12 @@ pub fn setup(
     commands.insert_resource(Trees(placements));
 }
 
-pub fn stream(
+pub(crate) fn stream(
     mut commands: Commands,
-    camera: Single<&Transform, With<Explorer>>,
+    camera: Single<&Transform, With<PrimaryView>>,
     look: Res<crate::look::LookSettings>,
     time: Res<Time>,
-    visual: Option<Res<crate::capture::VisualTest>>,
+    visual: Option<Res<crate::runtime::DeterministicStep>>,
     mut state: ResMut<Streaming>,
     assets: Res<FoliageAssets>,
     terrain_mat: Res<TerrainMaterial>,
@@ -207,9 +211,7 @@ pub fn stream(
     let cpu_start = std::time::Instant::now();
     let pos = Vec2::new(camera.translation.x, camera.translation.z);
     state.uploads_this_frame = 0;
-    let dt = visual.as_ref().map_or(time.delta_secs().min(0.1), |v| {
-        if v.started { v.dt } else { 1. / 60. }
-    });
+    let dt = crate::runtime::probe_delta(time.delta_secs(), visual.as_deref());
     state.probe_clock += dt;
     if look.ethereal && state.probe_data.is_empty() {
         state.probe_data = crate::sky_visibility::empty_tiles();
@@ -429,12 +431,12 @@ pub fn stream(
     state.stream_ms = cpu_start.elapsed().as_secs_f32() * 1000.;
 }
 /// Isolation only: retain streaming work while removing selected draw families.
-pub fn benchmark_hide(
+pub(crate) fn benchmark_hide(
     mut commands: Commands,
-    options: Res<crate::camera::RunOptions>,
+    options: Res<crate::runtime::RuntimeSettings>,
     meshes: Query<(Entity, &Name), Added<Mesh3d>>,
 ) {
-    if !options.benchmark || options.benchmark_skip.is_empty() {
+    if options.skip.is_empty() {
         return;
     }
     for (entity, name) in &meshes {
@@ -444,7 +446,7 @@ pub fn benchmark_hide(
             "Always-resident landscape" | "Terrain detail" | "Woodland rock receiver" => "terrain",
             _ => continue,
         };
-        if options.benchmark_skip.contains(family) {
+        if options.skip.contains(family) {
             commands.entity(entity).insert(Visibility::Hidden);
         }
     }

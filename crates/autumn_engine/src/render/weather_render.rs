@@ -1,5 +1,5 @@
 //! GPU cloud field, environment maps and cloud-shadow transmittance.
-use crate::{camera::Explorer, weather::WeatherState};
+use crate::{runtime::PrimaryView, weather::WeatherState};
 use bevy::{
     asset::RenderAssetUsages,
     core_pipeline::schedule::camera_driver,
@@ -91,7 +91,7 @@ pub fn setup(
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     assets: Res<AssetServer>,
-    camera: Single<Entity, With<Explorer>>,
+    camera: Single<Entity, With<PrimaryView>>,
     state: Res<WeatherState>,
     look: Res<crate::look::LookSettings>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -103,7 +103,7 @@ pub fn setup(
     commands.spawn(Readback::buffer(checks.clone())).observe(
         |event: On<ReadbackComplete>,
          mut commands: Commands,
-         mut options: ResMut<crate::camera::RunOptions>| {
+         mut options: ResMut<crate::diagnostics::ParityStatus>| {
             if options.cloud_verified {
                 return;
             }
@@ -198,20 +198,21 @@ pub fn setup(
         bevy::camera::visibility::NoFrustumCulling,
         bevy::light::NotShadowCaster,
     ));
+    commands.insert_resource(crate::diagnostics::RenderStatus::from_gpu(&gpu));
     commands.insert_resource(gpu);
 }
 pub fn update(
-    options: Res<crate::camera::RunOptions>,
+    options: Res<crate::runtime::RuntimeSettings>,
     lighting: Res<crate::lighting::Lighting>,
     look: Res<crate::look::LookSettings>,
-    streaming: Res<crate::world::Streaming>,
+    streaming: Res<crate::world::streaming::Streaming>,
     state: Res<WeatherState>,
     wind: Res<crate::wind::WindSettings>,
     clock: Res<crate::wind::WindClock>,
     mut gpu: ResMut<WeatherGpu>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut images: ResMut<Assets<Image>>,
-    camera: Single<(&Transform, &Projection, &Camera), With<Explorer>>,
+    camera: Single<(&Transform, &Projection, &Camera), With<PrimaryView>>,
 ) {
     gpu.generation = streaming.probe_generation;
     let (transform, projection, camera) = *camera;
@@ -268,7 +269,7 @@ pub fn update(
             Vec4::new(
                 streaming.probe_clock,
                 streaming.probe_generation as f32,
-                if options.benchmark_skip.contains("probes") {
+                if options.skip.contains("probes") {
                     1.
                 } else {
                     0.

@@ -1,6 +1,6 @@
 //! Deterministic simulation with one screenshot in flight; disk completion is the fence.
 use crate::{
-    camera::{Explorer, RunOptions, bookmark},
+    game::camera::{Explorer, bookmark},
     wind::WindClock,
     world::Streaming,
 };
@@ -99,9 +99,9 @@ pub fn update(
     mut weather: ResMut<crate::weather::WeatherState>,
     mut look: ResMut<crate::look::LookSettings>,
     authoring: Option<Res<crate::lighting_profile::Authoring>>,
-    gpu: Res<crate::weather_render::WeatherGpu>,
+    gpu: Res<autumn_engine::diagnostics::RenderStatus>,
     test: Option<ResMut<VisualTest>>,
-    options: Res<RunOptions>,
+    parity: Res<autumn_engine::diagnostics::ParityStatus>,
     streaming: Res<Streaming>,
     mut clock: ResMut<WindClock>,
     mut camera: Single<(&mut Transform, &mut Explorer)>,
@@ -163,20 +163,17 @@ pub fn update(
     if !test.started {
         clock.seconds = 0.0;
         clock.displacement = Vec2::ZERO;
-        if gpu
-            .pipelines_ready
-            .load(std::sync::atomic::Ordering::Acquire)
+        if gpu.pipelines_ready()
             && streaming.counts().1 == 0
             && streaming.counts().0 > 100
             && streaming.completed == test.last_completed
             && (!look.ethereal
                 || (streaming.probes_ready()
-                    && gpu.look_ready.load(std::sync::atomic::Ordering::Acquire)
-                    && gpu.probes_ready.load(std::sync::atomic::Ordering::Acquire)
-                        == streaming.probe_generation))
-            && options.gpu_verified
-            && options.cloud_verified
-            && gpu.haze_ready.load(std::sync::atomic::Ordering::Acquire)
+                    && gpu.look_ready()
+                    && gpu.probe_generation() == streaming.probe_generation))
+            && parity.gpu_verified()
+            && parity.cloud_verified()
+            && gpu.haze_ready()
         {
             test.stable += 1;
         } else {
@@ -247,13 +244,13 @@ pub fn update(
 
 /// Freeze stochastic lighting only in visual-test runs. Keep the engine's frame
 /// counter intact: GPU culling and extraction use it for change tracking.
-pub struct CapturePlugin;
+pub struct CapturePlugin {
+    pub live_noise: bool,
+}
 impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
         use bevy::render::{Render, RenderApp, RenderSystems};
-        if !app.world().contains_resource::<VisualTest>()
-            || std::env::args().any(|a| a == "--live-lighting-noise")
-        {
+        if !app.world().contains_resource::<VisualTest>() || self.live_noise {
             return;
         }
         app.sub_app_mut(RenderApp).add_systems(

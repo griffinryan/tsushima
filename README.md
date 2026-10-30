@@ -1,250 +1,26 @@
 # Autumn
 
-A native Rust / Bevy 0.19.1 environment renderer: a two-kilometre early-autumn meadow, procedural trees, and grass and falling leaves driven by one world-space wind field.
-
-## Run
+A native Rust/Bevy landscape game foundation: a two-kilometre early-autumn meadow with procedural trees, shared wind, weather, and sky-driven lighting. The existing exploration demo runs on the reusable `autumn_engine` workspace library. Game menus, character animation, and audio are upcoming milestones.
 
 ```sh
 cargo run --release
 ```
 
-The project needs a Rust toolchain compatible with Bevy 0.19.1 and a GPU with compute/storage-buffer support. It uses Metal on macOS and Bevy/wgpu's native backends on Windows. To select a backend explicitly:
+Use Rust 1.98.1 and a GPU with compute/storage-buffer support. The application uses Metal on macOS and native wgpu backends on other platforms. Assets currently resolve from the source checkout. The binary remains `tsushima`.
+
+WASD moves, right mouse drag looks, Shift accelerates, 1–4 select viewpoints, F toggles flight, F1 toggles controls, F4 opens lighting authoring, and Escape exits. See the development guide for all controls and options.
+
+- [Development guide](docs/DEVELOPMENT.md): controls, CLI, lighting profiles, capture and benchmarks.
+- [Architecture](docs/ARCHITECTURE.md): crate boundaries, subsystem ownership and scheduling.
+- [Contributing](CONTRIBUTING.md): human/agent collaboration, setup and validation.
+- [Game roadmap](docs/ROADMAP.md): lifecycle/UI, character/animation, audio and release milestones.
+- [Architecture decision](docs/decisions/0001-workspace-and-runtime.md): why these boundaries exist.
+- [Validation](docs/VALIDATION.md): measured results and remaining checks.
+- [Research](docs/RESEARCH.md), [lighting and woodland](docs/LIGHTING_AND_WOODLAND.md), and [rendering research](docs/REAL_TIME_SAMURAI_CINEMA.md).
 
 ```sh
-WGPU_BACKEND=metal cargo run --release
-# Windows PowerShell:
-# $env:WGPU_BACKEND = "vulkan"; cargo run --release
-# $env:WGPU_BACKEND = "dx12"; cargo run --release
+cargo test --workspace --offline
+cargo clippy --workspace --offline --all-targets -- -D warnings
 ```
 
-The window requests a 1920 × 1080 render area. Assets are resolved relative to the source checkout, so the executable can be launched from another working directory. Distribution packaging should replace this development asset path.
-
-## Explore
-
-| Control | Action |
-|---|---|
-| WASD / right mouse drag | Move / look |
-| Shift | Move faster |
-| F / Q / E | Toggle free flight / descend / ascend |
-| 1 / 2 / 3 | Meadow / grove / vista bookmarks |
-| Left / right arrows | Rotate prevailing wind |
-| Up / down arrows | Increase / decrease wind speed, including calm |
-| Space | Pause weather, wind, rain, and leaf simulation |
-| N / P | Next weather / hold or resume automatic weather |
-| G / L | Toggle gusts / new falling leaves |
-| V | Cycle wind vectors, patch grid, off |
-| F2 | Full / reduced grass draw distance |
-| F1 | Hide controls |
-| F12 | Save a PNG to `captures/` |
-| Escape | Exit |
-
-## Validation
-
-```sh
-cargo test --offline
-cargo clippy --offline --all-targets -- -D warnings
-cargo run --release -- --smoke --capture
-cargo run --release -- --benchmark
-```
-
-`--smoke` exits after 720 frames and requires successful GPU/CPU wind and terrain parity checks plus GPU cloud
-density, scattering, and layer-intersection checks. `--capture` saves a frame at frame 600 to `captures/overview.png`. The GPU parity check runs once on normal launches too. `--benchmark` follows a repeatable 15-second traversal sample after at least 30 seconds of startup warm-up and after geometry, probes, and shader pipelines are ready. It records wall-clock frame intervals, median/p95/p99/maximum, hitch counts, and peak resident patches; benchmark updates remain continuous when the window loses focus. Use `--benchmark --duration 60` for a longer sample, `--benchmark-path --view woodland` for woodland travel, and `--benchmark-output captures/run.csv` for a new raw timing file. Do not combine smoke and benchmark for a full performance measurement.
-
-The performance target is 1080p/60 fps on M3 Pro and RTX 3060-class hardware; it is a target until measured on both machines. See `docs/VALIDATION.md` for actual results and remaining checks.
-
-## Implementation
-
-- `terrain`: deterministic heightfield, matching CPU/GPU sampling, coarse landscape and skirted detail tiles.
-- `world`: bounded asynchronous generation (eight tasks, two uploads per frame), distance-prioritized streaming, cancellation, tree LOD.
-- `wind`: a single shared GPU buffer and CPU sampling contract.
-- `foliage`: procedural branching trees and geometric leaf silhouettes, PBR material extension, GPU blade buffers with reusable grass geometry templates.
-- `leaves`: fixed-step compute simulation, canopy-local emitters, drag/gravity/flutter, terrain settling, bounded pool.
-- `camera`: exploration, bookmarks, diagnostics, screenshots and benchmark route.
-
-Grass is grouped into patches, with no entity per blade. Vertex deformation is shared by the color and shadow/depth passes. Its density fades before geometry switches. Trees use two geometric LODs and crossed, texture-baked impostors generated from the same meshes, with dithered range transitions. Coarse terrain stays resident while detail streams.
-
-All environment geometry is generated by the project. Bevy supplies its built-in font and rendering resources. The renderer uses conventional raster/compute shaders, with no required mesh shaders or ray tracing. The glTF feature remains enabled for future authored assets.
-
-See `docs/RESEARCH.md` for sources and design rationale. Combat, characters, oceans, full fluid simulation, and persistent leaf accumulation are outside this milestone.
-
-## Repeatable visual review
-
-Install Python 3 and FFmpeg, then run from the checkout:
-
-```sh
-python3 scripts/capture.py --output captures/cinematic-review
-python3 scripts/capture.py --output captures/strong-review --view grove --wind-preset strong
-python3 scripts/capture.py --output captures/calm-review --view meadow --wind-preset calm
-```
-
-The script builds release offline and records all three bookmarks by default:
-eight seconds at 30 fps and 1920 × 1080. Each view includes numbered PNGs, an MP4,
-a six-frame contact sheet, and a renderer log. The run includes revision, source and binary
-hashes, working-tree diff and capture settings. Output directories must be new,
-so a review cannot silently overwrite an earlier baseline. Use `--no-build`
-only when you know the release binary is current.
-
-Capture uses the renderer's screenshot API, not desktop recording. It requires a
-working graphics adapter and permission to launch a native window, but not screen
-recording permission. Streaming and GPU parity must finish before the warm-up
-fence opens. The wind/leaf clock starts at zero and advances in 1/60-second steps;
-it stops while each screenshot is saved. Capture mode fixes the stochastic lighting
-seed without changing the engine frame counter used for culling. Capture simulation is deterministic on the same backend/settings; tiny raster
-rounding differences may remain. Cross-vendor image identity is not promised. PNG sequences
-can consume several gigabytes; retain them when investigating individual frames.
-
-For a single raw sequence without FFmpeg:
-
-```sh
-cargo run --release -- --visual-test --view meadow --wind-preset cinematic \
-  --duration 8 --capture-fps 30 --output captures/raw-meadow
-```
-
-`--capture-fps` must divide 60. Visual testing is exclusive with smoke, benchmark,
-and the old one-frame `--capture` flag. Timeouts and incomplete captures fail the
-script. Never use capture timing as a performance result; use `--benchmark`
-without screenshot readback.
-
-The default cinematic wind uses a 5.5 m/s propagation speed; strong uses 8 m/s,
-and calm uses zero. Separate response controls in `WindSettings` govern grass bend,
-blade sway, trunk sway, branch sway and leaf flutter. Arrow keys still control
-speed/direction, Space pauses motion, and F2 reduces draw distance. The cinematic
-grass budget is 8,192 / 2,048 / 512 blades per 16 m patch; each LOD prefix covers
-the whole patch rather than retaining only a spatial cluster.
-
-## Weather
-
-The default cycle is clear → cloudy → foggy → rain → clear.
-Each state holds for two minutes, with a five-second smooth transition. Time of day follows the shared celestial clock; exposure follows illumination. `N` advances immediately from the current
-blended appearance; `P` stops automatic progression after any active blend.
-Wet surfaces dry over 30 seconds after rain stops. Space pauses the environmental
-clock, including rain.
-
-```sh
-cargo run --release -- --weather rain --weather-hold
-cargo run --release -- --cloud-quality quarter
-python3 scripts/capture.py --output captures/weather-rain --weather rain
-python3 scripts/capture.py --output captures/rain-clearing --view vista \
-  --weather rain --weather-transition-to clear --duration 10
-```
-
-`--weather` accepts `clear`, `cloudy`, `foggy`, and `rain`.
-Visual tests hold their selected state unless `--weather-cycle` is specified.
-`--weather-transition-to` starts the five-second blend after two simulation
-seconds. The capture script records all selected options. `--wind-preset` is
-optional: when supplied it overrides weather-driven wind for the entire run.
-Manual arrow/G/L controls override wind until the next weather selection.
-
-Clouds use procedural billows, filtered erosion, and depth-dependent scattering,
-adapted from [Real-Time Samurai Cinema](docs/REAL_TIME_SAMURAI_CINEMA.md).
-Clear and cloudy skies emphasize rounded cumulus forms; rain retains heavier cover.
-Clouds use a half-resolution volumetric pass by default; `--cloud-quality quarter`
-reduces each image dimension to one quarter. Both use the same density field for
-cloud silhouettes, projected sunlight transmittance, and dynamic environment
-maps. Wet terrain, bark, leaves, and tree impostors share the PBR weather response.
-The atmosphere remains Bevy's sky; environment lighting samples its completed sky
-LUT and cloud radiance. Shadowed froxel haze supplies terrain-relative mist. Rain is a bounded analytic GPU pool with terrain impacts and splash rings.
-Snow, audio, puddles, and regional weather fronts are not simulated.
-
-### Watching transitions versus capturing them
-
-The native window in `--visual-test` intentionally pauses simulation while each
-PNG is saved. Its wall-clock playback can stutter even when the saved simulation
-sequence is continuous. Inspect exported video at its capture frame rate, and
-use uncaptured runs to judge real-time smoothness:
-
-```sh
-cargo run --release -- --weather clear --weather-transition-to rain
-cargo run --release -- --benchmark --benchmark-stationary \
-  --weather clear --weather-transition-to rain
-```
-
-A scheduled transition starts after two simulation seconds normally, or five
-seconds in benchmark mode to leave a warm-up interval. Stationary benchmarks
-report initial, transition, and settled frame-time distributions separately,
-including the number of frames above 50 ms. They do not save screenshots.
-
-## Sky-driven woodland lighting
-
-See [lighting, woodland controls, reference analysis, and the vegetation roadmap](docs/LIGHTING_AND_WOODLAND.md) and the expanded Patry slide dissection.
-
-## Ethereal look and streamed diffuse bounce
-
-`--look ethereal` is the default lighting and color pipeline; `--look baseline`
-retains the previous woodland lighting and ACES display transform for comparison.
-`--exposure-ev100 EV` fixes exposure in either mode. Normal runs retain adaptive
-exposure and the full day/night cycle.
-
-```sh
-cargo run --release -- --look ethereal --view woodland --time-of-day 16 --time-hold
-python3 scripts/capture.py --look ethereal --view woodland --time-of-day 16 --duration 2 --capture-fps 10
-```
-
-The ethereal pipeline combines streamed static diffuse transfer, sky and sun/moon
-relighting, soft local contrast, destination-white adaptation, a custom highlight
-working space, and a luminance-dependent rod/cone response at night. Weather and
-time continuously evaluate the look. Capture folders record evaluated settings in
-`look.txt`, and wait for probe residency, fade completion, and render readiness.
-
-See [research and implementation details](docs/REAL_TIME_SAMURAI_CINEMA.md#ethereal-look-and-streamed-transfer)
-and [validation](docs/VALIDATION.md) for approximations and measured results.
-
-For the complete still-image review matrix:
-
-```sh
-python3 scripts/capture.py --review-matrix --look baseline --output captures/review-baseline
-python3 scripts/capture.py --review-matrix --look ethereal --output captures/review-ethereal
-```
-
-Each matrix contains 64 numbered PNGs and per-case settings. `view-01.png` through
-`view-04.png` are meadow, grove, vista, and woodland contact sheets. Rows are dawn
-(06:30), noon, sunset (17:00), and midnight; columns are clear, cloudy, foggy,
-and rain. The matrix MP4 is a slideshow, not a motion/performance test.
-
-### Performance investigation
-
-```sh
-python3 scripts/benchmark.py --suite quick --output captures/perf-quick
-python3 scripts/benchmark.py --suite acceptance --output captures/perf-acceptance
-python3 scripts/benchmark.py --suite isolate --repeats 1 --output captures/perf-isolate
-```
-
-Runs are sequential, uncaptured, and include source/binary hashes and raw CSVs.
-The acceptance suite repeats all 64 stationary cases and traversal, woodland-path,
-weather-transition, and day/night workloads three times. The gate is p95 ≤16.67 ms
-in every run at native 1080p on M3 Pro. A nonzero exit means the gate did not pass;
-profiling and isolation runs never certify it. Keep the render window visible and
-avoid concurrent GPU workloads when collecting evidence.
-
-`--profile-gpu` adds asynchronous, capability-checked Metal-compatible pass-boundary
-GPU timestamps and CPU render/preparation diagnostics. GPU spans may overlap on tiled GPUs;
-do not sum them or treat CPU encoding time as GPU execution time. Timestamp readback
-is disabled by default. `--benchmark-skip haze,look,probes,clouds,environment` accepts
-any subset for diagnostic isolation only and deliberately changes the image. Additional isolation names are `shadows`, `contact`, `grass`, `trees`, and `terrain`.
-
-
-### Live lighting authoring
-
-F4 opens the lighting panel. Adjustments persist across time-of-day evaluation.
-Save/Load/Reset operate on `lighting-profile.json` by default; choose another file
-with `--lighting-profile PATH`. `--lighting-panel` opens the panel at startup,
-including for a performance check. Invalid loads leave the active profile intact.
-The baseline look ignores these ethereal-look adjustments; fixed EV100 retains
-precedence over exposure compensation.
-
-Profiles are versioned JSON. `controls` contains twelve values in this order:
-exposure stops, broad contrast, detail contrast, white red/green/blue, bloom,
-haze height, haze phase, haze density, diffuse bounce, and night response.
-Exposure and phase are additive; all others multiply the evaluated look.
-Neutral is `[0,1,1,1,1,1,1,1,0,1,1,1]`.
-`time_keys` contains ascending `{ "hour": 0, "controls": [...] }` entries,
-interpolated cyclically through midnight. `weather_controls` contains four control
-arrays in clear/cloudy/foggy/rain order. Weather adjustments use the same continuous
-blend weights as weather, including interrupted transitions. The panel edits the
-base controls; edit keys/weather arrays in the file and use Load to apply them.
-
-Both capture and benchmark scripts accept `--lighting-profile PATH`. Captures
-record the authored profile, overrides, weather weights and evaluated look;
-benchmarks copy supplied profiles and include the effective profile in renderer logs.
-The atmospheric Rayleigh basis, shared particle lighting and focal flower content
-remain later implementation stages; see the current research audit.
+CPU and shader checks run in CI. GPU smoke, image review, and performance checks run on native hardware. The 1080p/60-fps target remains a target until the documented acceptance suite passes on target machines.

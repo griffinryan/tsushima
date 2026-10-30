@@ -1,5 +1,4 @@
-use crate::camera::Explorer;
-use bevy::{prelude::*, render::storage::ShaderBuffer};
+use bevy::prelude::*;
 
 #[derive(Resource, Clone)]
 pub struct WindSettings {
@@ -33,13 +32,6 @@ pub struct WindClock {
     pub paused: bool,
     pub displacement: Vec2,
 }
-#[derive(Resource)]
-pub struct WindBuffer(pub Handle<ShaderBuffer>);
-#[derive(Resource)]
-pub struct SharedShader {
-    pub _handle: Handle<Shader>,
-}
-
 impl WindSettings {
     pub fn preset(name: &str) -> Self {
         match name {
@@ -90,54 +82,19 @@ pub fn sample_wind(p: Vec3, t: f32, w: &WindSettings) -> Vec3 {
     let v = (d * strength + Vec2::new(-d.y, d.x) * fine) * w.speed;
     Vec3::new(v.x, 0.0, v.y)
 }
-pub fn setup(
-    mut commands: Commands,
-    mut buffers: ResMut<Assets<ShaderBuffer>>,
-    assets: Res<AssetServer>,
-) {
-    commands.insert_resource(SharedShader {
-        _handle: assets.load("shaders/wind.wgsl"),
-    });
-    commands.insert_resource(WindBuffer(
-        buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 6])),
-    ));
-}
-pub fn update(
+pub(crate) fn update(
     time: Res<Time>,
-    visual: Option<Res<crate::capture::VisualTest>>,
+    visual: Option<Res<crate::runtime::DeterministicStep>>,
     mut clock: ResMut<WindClock>,
     mut settings: ResMut<WindSettings>,
-    handle: Res<WindBuffer>,
-    mut buffers: ResMut<Assets<ShaderBuffer>>,
-    camera: Single<&Transform, With<Explorer>>,
 ) {
-    let dt = if let Some(visual) = visual {
-        visual.dt
-    } else if clock.paused {
-        0.0
-    } else {
-        time.delta_secs().min(0.1)
-    };
+    let dt = crate::runtime::wind_delta(time.delta_secs(), visual.as_deref(), clock.paused);
     clock.seconds += dt;
     let d = Vec2::new(settings.angle.cos(), settings.angle.sin());
     clock.displacement += d * settings.speed * dt;
     settings.phase_correction = clock.displacement - d * clock.seconds * settings.speed;
-    if let Some(mut buffer) = buffers.get_mut(&handle.0) {
-        buffer.set_data(vec![
-            Vec4::new(d.x, d.y, settings.speed, clock.seconds),
-            Vec4::new(settings.gust, settings.turbulence, dt, settings.leaf_rate),
-            camera.translation.extend(0.0),
-            settings.response,
-            Vec4::new(settings.flutter, 0.0, 0.0, 0.0),
-            Vec4::new(
-                settings.phase_correction.x,
-                settings.phase_correction.y,
-                0.,
-                0.,
-            ),
-        ]);
-    }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

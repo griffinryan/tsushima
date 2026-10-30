@@ -1,5 +1,5 @@
 //! Shared celestial clock. All irradiances are scene-linear; exposure is applied once.
-use crate::{camera::Explorer, weather::WeatherState, wind::WindClock};
+use crate::{runtime::PrimaryView, weather::WeatherState, wind::WindClock};
 use bevy::{camera::Exposure, prelude::*};
 #[derive(Resource, Clone)]
 pub struct Lighting {
@@ -33,41 +33,6 @@ impl Default for Lighting {
     }
 }
 impl Lighting {
-    pub fn parse(args: &[String]) -> Self {
-        let mut s = Self::default();
-        let value = |key| {
-            args.iter().position(|a| a == key).map(|i| {
-                args.get(i + 1)
-                    .expect("missing lighting argument")
-                    .parse::<f32>()
-                    .expect("invalid lighting number")
-            })
-        };
-        if let Some(h) = value("--time-of-day") {
-            assert!(h.is_finite() && (0. ..24.).contains(&h));
-            s.hour = h;
-        }
-        if let Some(d) = value("--day-length") {
-            assert!(d.is_finite() && d >= 24.);
-            s.day_length = d;
-        }
-        s.held = args.iter().any(|a| a == "--time-hold")
-            || (args.iter().any(|a| a == "--visual-test")
-                && !args.iter().any(|a| a == "--time-cycle"));
-        let preset = args
-            .iter()
-            .position(|a| a == "--weather")
-            .map_or(crate::weather::Weather::Clear, |i| {
-                crate::weather::Weather::parse(args.get(i + 1).expect("missing weather"))
-            });
-        s.evaluate(preset.frame().sun);
-        let mut look = crate::look::LookSettings::parse(args);
-        look.evaluate(s.hour);
-        s.ev100 = look
-            .fixed_ev
-            .unwrap_or(s.target_exposure() - look.compensation);
-        s
-    }
     pub fn evaluate(&mut self, weather_sun: f32) {
         let phase = (self.hour - 6.) * std::f32::consts::TAU / 24.;
         let sun = Vec3::new(phase.cos(), phase.sin() * 0.8, -phase.sin() * 0.6).normalize();
@@ -97,8 +62,8 @@ impl Lighting {
         1. / (1.2 * 2f32.powf(self.ev100))
     }
 }
-pub fn update(
-    options: Res<crate::camera::RunOptions>,
+pub(crate) fn update(
+    options: Res<crate::runtime::RuntimeSettings>,
     mut lighting: ResMut<Lighting>,
     mut look: ResMut<crate::look::LookSettings>,
     authoring: Option<Res<crate::lighting_profile::Authoring>>,
@@ -108,39 +73,17 @@ pub fn update(
             &mut bevy::core_pipeline::tonemapping::Tonemapping,
             &mut bevy::post_process::bloom::Bloom,
         ),
-        With<Explorer>,
+        With<PrimaryView>,
     >,
     time: Res<Time>,
     clock: Res<WindClock>,
     weather: Res<WeatherState>,
-    visual: Option<Res<crate::capture::VisualTest>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    visual: Option<Res<crate::runtime::DeterministicStep>>,
     mut lights: Query<(&mut DirectionalLight, &mut Transform)>,
-    mut cameras: Query<&mut Exposure, With<Explorer>>,
+    mut cameras: Query<&mut Exposure, With<PrimaryView>>,
 ) {
-    if visual.is_none() {
-        if keys.just_pressed(KeyCode::F3) {
-            lighting.debug = (lighting.debug + 1) % 5;
-        }
-        if keys.just_pressed(KeyCode::KeyT) {
-            lighting.held = !lighting.held;
-        }
-        if keys.just_pressed(KeyCode::BracketLeft) {
-            lighting.hour = (lighting.hour - 1.).rem_euclid(24.);
-        }
-        if keys.just_pressed(KeyCode::BracketRight) {
-            lighting.hour = (lighting.hour + 1.).rem_euclid(24.);
-        }
-        if keys.just_pressed(KeyCode::Comma) {
-            lighting.speed = (lighting.speed / 2.).max(0.125);
-        }
-        if keys.just_pressed(KeyCode::Period) {
-            lighting.speed = (lighting.speed * 2.).min(64.);
-        }
-    }
-    let dt = visual.as_ref().map_or(time.delta_secs().min(0.1), |v| v.dt);
-    if !lighting.held && !clock.paused && !(options.benchmark && options.benchmark_start.is_none())
-    {
+    let dt = crate::runtime::frame_delta(time.delta_secs(), visual.as_deref());
+    if !lighting.held && !clock.paused && !(options.hold_environment) {
         lighting.hour =
             (lighting.hour + dt * 24. / lighting.day_length * lighting.speed).rem_euclid(24.);
     }
@@ -207,28 +150,6 @@ mod tests {
             s.hour = h;
             s.evaluate(65000.);
             assert!(s.illuminance < 0.01);
-        }
-    }
-}
-
-#[cfg(test)]
-mod exposure_tests {
-    use super::*;
-    #[test]
-    fn fixed_exposure_overrides_day_and_weather_calibration() {
-        for hour in ["0", "6", "12", "18"] {
-            let args = [
-                "--look",
-                "ethereal",
-                "--time-of-day",
-                hour,
-                "--weather",
-                "rain",
-                "--exposure-ev100",
-                "8.25",
-            ]
-            .map(str::to_owned);
-            assert_eq!(Lighting::parse(&args).ev100, 8.25);
         }
     }
 }

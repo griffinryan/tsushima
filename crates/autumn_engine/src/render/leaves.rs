@@ -1,9 +1,10 @@
 use crate::{
-    camera::Explorer,
-    foliage::{self, FoliageMaterial},
+    foliage::{self},
+    render::materials::FoliageMaterial,
+    render::wind::WindBuffer,
+    runtime::PrimaryView,
     terrain::Geometry,
-    wind::WindBuffer,
-    world::Trees,
+    world::streaming::Trees,
 };
 use bevy::{
     camera::visibility::NoFrustumCulling,
@@ -33,7 +34,10 @@ pub struct LeavesPlugin;
 impl Plugin for LeavesPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ExtractResourcePlugin::<LeafBuffers>::default());
-        app.sub_app_mut(RenderApp)
+        let Some(render) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
             .add_systems(RenderGraph, simulate.before(camera_driver));
@@ -76,7 +80,7 @@ pub fn setup(
         .observe(
             |event: On<ReadbackComplete>,
              mut commands: Commands,
-             mut options: ResMut<crate::camera::RunOptions>| {
+             mut options: ResMut<crate::diagnostics::ParityStatus>| {
                 if options.gpu_verified {
                     return;
                 }
@@ -126,7 +130,7 @@ pub fn setup(
     });
 }
 pub fn emitters(
-    camera: Single<&Transform, With<Explorer>>,
+    camera: Single<&Transform, With<PrimaryView>>,
     trees: Res<Trees>,
     handles: Res<LeafBuffers>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,

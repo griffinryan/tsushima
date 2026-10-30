@@ -34,26 +34,6 @@ impl Default for LookSettings {
     }
 }
 impl LookSettings {
-    pub fn parse(args: &[String]) -> Self {
-        let mut s = Self::default();
-        if let Some(i) = args.iter().position(|x| x == "--look") {
-            s.ethereal = match args.get(i + 1).map(String::as_str) {
-                Some("ethereal") => true,
-                Some("baseline") => false,
-                _ => panic!("--look expects baseline or ethereal"),
-            };
-        }
-        if let Some(i) = args.iter().position(|x| x == "--exposure-ev100") {
-            let ev: f32 = args
-                .get(i + 1)
-                .expect("missing EV100")
-                .parse()
-                .expect("invalid EV100");
-            assert!(ev.is_finite() && (-10. ..=25.).contains(&ev));
-            s.fixed_ev = Some(ev);
-        }
-        s
-    }
     pub fn evaluate(&mut self, hour: f32) {
         if !self.ethereal {
             return;

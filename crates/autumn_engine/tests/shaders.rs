@@ -43,7 +43,7 @@ fn sources() -> Sources {
         }
     }
     collect(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/shaders"),
+        &PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join("assets/shaders"),
         &mut sources,
     );
     sources
@@ -91,8 +91,10 @@ fn compile(path: &str, flags: &[&str]) {
     for flag in flags {
         defs.insert(flag.to_string(), ShaderDefValue::Bool(true));
     }
-    let source =
-        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap();
+    let source = std::fs::read_to_string(
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(path),
+    )
+    .unwrap();
     for import in get_preprocessor_data(&source).1 {
         add(&import.import, &sources, &mut composer, &defs);
     }

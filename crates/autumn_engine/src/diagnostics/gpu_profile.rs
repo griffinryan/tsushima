@@ -20,7 +20,11 @@ use std::{
 pub struct GpuProfilePlugin;
 impl Plugin for GpuProfilePlugin {
     fn build(&self, app: &mut App) {
-        let enabled = std::env::args().any(|a| a == "--profile-gpu");
+        let settings = app
+            .world()
+            .resource::<crate::runtime::RuntimeSettings>()
+            .clone();
+        let enabled = settings.profile_gpu;
         if enabled {
             app.add_plugins((
                 bevy::render::diagnostic::RenderDiagnosticsPlugin,
@@ -46,6 +50,7 @@ impl Plugin for GpuProfilePlugin {
             }
             render
                 .insert_resource(Enabled(enabled))
+                .insert_resource(settings)
                 .add_systems(RenderStartup, init)
                 .add_systems(
                     RenderGraph,
@@ -66,40 +71,13 @@ pub struct GpuProfile {
     pending: Arc<AtomicUsize>,
     totals: Arc<Mutex<BTreeMap<&'static str, (usize, f64, f64)>>>,
 }
-fn init(mut commands: Commands, enabled: Res<Enabled>, device: Res<RenderDevice>) {
-    let args: Vec<_> = std::env::args().collect();
-    let skipped: std::collections::HashSet<String> = args
-        .iter()
-        .position(|a| a == "--benchmark-skip")
-        .map_or_else(Default::default, |i| {
-            assert!(
-                args.iter().any(|a| a == "--benchmark"),
-                "isolation is benchmark-only"
-            );
-            args.get(i + 1)
-                .expect("missing isolation list")
-                .split(',')
-                .map(|s| {
-                    assert!(
-                        [
-                            "haze",
-                            "look",
-                            "probes",
-                            "clouds",
-                            "environment",
-                            "shadows",
-                            "contact",
-                            "grass",
-                            "trees",
-                            "terrain"
-                        ]
-                        .contains(&s),
-                        "unknown isolation pass"
-                    );
-                    s.to_owned()
-                })
-                .collect()
-        });
+fn init(
+    mut commands: Commands,
+    enabled: Res<Enabled>,
+    device: Res<RenderDevice>,
+    settings: Res<crate::runtime::RuntimeSettings>,
+) {
+    let skipped = settings.skip.clone();
     if !skipped.is_empty() {
         warn!("BENCHMARK diagnostic isolation={skipped:?}; not an acceptance run");
     }

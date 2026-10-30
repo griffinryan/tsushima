@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from provenance import source_hashes
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,11 +49,7 @@ def main():
     metadata["binary_sha256"] = hashlib.sha256((ROOT / "target/release/tsushima").read_bytes()).hexdigest()
     metadata["revision"] = run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     metadata["worktree"] = run(["git", "status", "--short"], capture_output=True, text=True).stdout
-    metadata["sources"] = {
-        str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for folder in ("src", "assets/shaders")
-        for path in sorted((ROOT / folder).glob("*")) if path.is_file()
-    }
+    metadata["sources"] = source_hashes(ROOT)
     (output / "source.diff").write_text(run(["git", "diff"], capture_output=True, text=True).stdout)
     (output / "metadata.json").write_text(json.dumps(metadata, indent=2))
     for view in (["matrix"] if a.review_matrix else (["meadow", "grove", "vista", "woodland"] if a.view == "all" else [a.view])):

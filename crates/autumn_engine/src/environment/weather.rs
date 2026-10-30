@@ -25,7 +25,7 @@ impl Weather {
             .find(|w| w.name() == s)
             .unwrap_or_else(|| panic!("unknown weather: {s}"))
     }
-    fn next(self) -> Self {
+    pub fn next(self) -> Self {
         Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
     pub fn frame(self) -> Frame {
@@ -80,43 +80,19 @@ pub struct WeatherState {
     pub seconds: f32,
     pub wetness: f32,
     pub wind_locked: bool,
-    manual_wind: bool,
+    pub manual_wind: bool,
     pub quarter: bool,
     scheduled_target: Option<Weather>,
     scheduled_started: bool,
     scheduled_delay: f32,
 }
 impl WeatherState {
-    pub fn parse(args: &[String]) -> Self {
-        let value = |key: &str| {
-            args.iter()
-                .position(|a| a == key)
-                .map(|i| args.get(i + 1).unwrap_or_else(|| panic!("missing {key}")))
-        };
-        let initial = value("--weather").map_or(Weather::Clear, |s| Weather::parse(s));
-        let capture = args.iter().any(|a| a == "--visual-test");
-        let mut state = Self::new(initial);
-        state.automatic = (!capture || args.iter().any(|a| a == "--weather-cycle"))
-            && !args.iter().any(|a| a == "--weather-hold");
-        state.wind_locked = value("--wind-preset").is_some();
-        state.quarter = match value("--cloud-quality")
-            .map(String::as_str)
-            .unwrap_or("half")
-        {
-            "half" => false,
-            "quarter" => true,
-            _ => panic!("cloud quality must be half or quarter"),
-        };
-        state.scheduled_target = value("--weather-transition-to").map(|s| Weather::parse(s));
-        state.scheduled_delay = if args.iter().any(|a| a == "--benchmark") {
-            5.
-        } else {
-            2.
-        };
-        if state.scheduled_target.is_some() {
-            state.automatic = false;
+    pub fn schedule_transition(&mut self, target: Option<Weather>, delay: f32) {
+        self.scheduled_target = target;
+        self.scheduled_delay = delay;
+        if target.is_some() {
+            self.automatic = false;
         }
-        state
     }
     pub fn new(initial: Weather) -> Self {
         Self {
@@ -187,58 +163,25 @@ impl WeatherState {
         self.wetness += (wet - self.wetness).clamp(-step, step);
     }
 }
-pub struct WeatherPlugin;
-impl Plugin for WeatherPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_plugins(crate::weather_render::WeatherRenderPlugin);
-    }
-}
 #[derive(Component)]
-pub struct WeatherSun;
-pub fn setup(mut commands: Commands, sun: Single<Entity, With<DirectionalLight>>) {
+pub(crate) struct WeatherSun;
+pub(crate) fn setup(mut commands: Commands, sun: Single<Entity, With<DirectionalLight>>) {
     commands.entity(*sun).insert(WeatherSun);
 }
 
-pub fn update(
-    options: Res<crate::camera::RunOptions>,
+pub(crate) fn update(
+    options: Res<crate::runtime::RuntimeSettings>,
     time: Res<Time>,
-    visual: Option<Res<crate::capture::VisualTest>>,
+    visual: Option<Res<crate::runtime::DeterministicStep>>,
     clock: Res<WindClock>,
-    keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<WeatherState>,
     mut wind: ResMut<WindSettings>,
 ) {
-    if visual.is_none() {
-        if keys.just_pressed(KeyCode::KeyN) {
-            let next = state.target.next();
-            state.select(next);
-        }
-        if keys.just_pressed(KeyCode::KeyP) {
-            state.automatic = !state.automatic;
-        }
-        if [
-            KeyCode::ArrowUp,
-            KeyCode::ArrowDown,
-            KeyCode::ArrowLeft,
-            KeyCode::ArrowRight,
-            KeyCode::KeyG,
-            KeyCode::KeyL,
-        ]
-        .into_iter()
-        .any(|k| keys.pressed(k))
-        {
-            state.manual_wind = true;
-        }
-    }
-    let dt = visual.as_ref().map_or_else(
-        || {
-            if clock.paused || (options.benchmark && options.benchmark_start.is_none()) {
-                0.
-            } else {
-                time.delta_secs().min(0.1)
-            }
-        },
-        |v| v.dt,
+    let dt = crate::runtime::weather_delta(
+        time.delta_secs(),
+        visual.as_deref(),
+        clock.paused,
+        options.hold_environment,
     );
     state.tick(dt);
     let f = state.frame;
@@ -308,29 +251,5 @@ mod tests {
         }
         assert_eq!(a.frame.cover, b.frame.cover);
         assert_eq!(a.wetness, b.wetness);
-    }
-}
-
-use bevy::{
-    pbr::{ExtendedMaterial, MaterialExtension},
-    render::{render_resource::AsBindGroup, storage::ShaderBuffer},
-    shader::ShaderRef,
-};
-pub type SurfaceMaterial = ExtendedMaterial<StandardMaterial, Surface>;
-#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-pub struct Surface {
-    #[storage(106, read_only)]
-    pub weather: Handle<ShaderBuffer>,
-    #[texture(107)]
-    #[sampler(108)]
-    pub cloud_shadows: Handle<Image>,
-    #[storage(109, read_only)]
-    pub sky_visibility: Handle<ShaderBuffer>,
-    #[storage(112, read_only)]
-    pub sky_irradiance: Handle<ShaderBuffer>,
-}
-impl MaterialExtension for Surface {
-    fn fragment_shader() -> ShaderRef {
-        "shaders/weather_surface.wgsl".into()
     }
 }

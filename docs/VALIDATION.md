@@ -1,5 +1,37 @@
 # Validation status
 
+## Engine workspace refactor — 2026-10-29
+
+Validated locally on Rust 1.98.1, macOS 27.0.1, Apple M3 Pro (12 CPU cores, 18 GB memory), Metal, at native 1920 × 1080. Baseline revision: `6266140c52be39d53c41de6b1492954d07cca649`.
+
+- Before extraction: 35 Rust tests and eight shader-composition tests passed.
+- After extraction: 41 Rust tests (36 engine, five application), eight shader-composition tests, and the Python provenance regression test passed. Coverage includes headless streaming/cancellation, probe slot reuse, CPU/GPU layouts, CLI translation, warm-up/capture timing, and command visibility between scheduling sets.
+- Workspace formatting, Clippy with warnings denied, documentation generation with warnings denied, locked offline release build, and diff whitespace checks passed. The release binary's help command also works from outside the checkout.
+- Both native GPU smoke runs completed 720 frames with wind/terrain parity, all 40 cloud checks, 441 generated patches, and no pending generation at completion. Logs: `captures/refactor-before-smoke-native.log` and `captures/refactor-after-smoke-native.log`. Sandboxed GPU launches failed to discover an adapter; native runs passed.
+- Shader sources and dependency versions are unchanged. Engine source has no application imports, process-argument reads, or keyboard bindings.
+- GitHub Actions was added for CPU/headless/shader checks. The hosted Linux workflow and Windows/RTX hardware have not been run in this local session.
+
+Capture evidence uses `captures/refactor-{before,after}-{baseline,ethereal}` for all four viewpoints and `captures/refactor-{before,after}-{baseline,ethereal}-transition` for eight-second clear-to-rain sequences at one captured frame per second. Pre-refactor captures used the preserved baseline executable while source extraction was underway; their metadata explicitly separates baseline executable source hashes from the updated capture tooling. These captures are regression evidence, not performance measurements.
+
+Comparison of 24 matched frames found 23 byte-identical PNGs. The remaining baseline-look grove frame has SSIM 1.000000 (rounded by FFmpeg) and PSNR 97.15 dB. All 16 weather-transition frames are byte-identical. Detailed comparison: `captures/refactor-comparison.json`. No visible rendering regression was found in this sample; it is not the full 64-case review matrix.
+
+### Refactor performance comparison
+
+The quick suite used one repeat per build, without captures or GPU profiling. Initial stationary p95 values were 74.94 → 76.80 ms for meadow and 92.09 → 96.07 ms for woodland. Two after-refactor traversal attempts were interrupted by monitor removal and window closure; no CSV was produced, so those interrupted runs are not performance results. A final run with display sleep inhibited completed the full sample.
+
+A separate sequential woodland comparison of the saved original executable and the refactored executable produced:
+
+| Build | Median | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| Before | 71.54 ms | 91.12 ms | 99.64 ms |
+| After | 73.46 ms | 90.90 ms | 95.82 ms |
+
+The completed traversal comparison was 66.19 → 66.09 ms median, 79.63 → 80.96 ms p95, and 104.19 → 83.75 ms p99. Final traversal evidence: `captures/refactor-after-traversal-awake/`. Command: `/usr/bin/caffeinate -d -i python3 scripts/benchmark.py --no-build --suite quick --case traversal --repeats 1 --output captures/refactor-after-traversal-awake`. Display-sleep inhibition lasted only for that process.
+
+The initial woodland p95 increase did not reproduce. These limited runs do not establish a statistically significant performance change. Both builds remain well above the existing 16.67-ms acceptance target. No claim of 1080p/60-fps acceptance is made. The benchmark scripts return nonzero for this existing performance-gate failure even when they complete and write all requested measurements.
+
+Evidence: `captures/refactor-before-quick/`, `captures/refactor-after-quick/`, and `captures/refactor-repeat-{before,after}-woodland.{csv,log}`. The repeat metadata records both executable hashes, source hashes, commands, and environment in `captures/refactor-repeat-woodland-metadata.json`.
+
 > Historical results below include the removed thunderstorm/lightning mode. Current review matrices contain 64 cases across clear, cloudy, foggy, and rain; historical measurements and capture paths are retained as recorded.
 
 ## Lightning removal — 2026-10-27

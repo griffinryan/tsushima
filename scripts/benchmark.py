@@ -11,6 +11,8 @@ import subprocess
 import csv
 import math
 
+from provenance import source_hashes
+
 ROOT = Path(__file__).resolve().parents[1]
 
 def percentile(values, q):
@@ -38,8 +40,7 @@ def main():
     metadata = dict(platform=platform.platform(), backend=os.getenv('WGPU_BACKEND', 'default'),
                     revision=run(['git','rev-parse','HEAD'], capture_output=True,text=True).stdout.strip(),
                     binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
-                    sources={str(f.relative_to(ROOT)):hashlib.sha256(f.read_bytes()).hexdigest()
-                             for folder in ['src','assets/shaders'] for f in sorted((ROOT/folder).glob('*')) if f.is_file()},
+                    sources=source_hashes(ROOT),
                     suite=a.suite, repeats=a.repeats, profile_gpu=a.profile_gpu, skip=a.skip, case=a.case, resolution=[1920,1080])
     if a.lighting_profile:
         a.lighting_profile = a.lighting_profile.resolve()
