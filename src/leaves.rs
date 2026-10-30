@@ -14,7 +14,10 @@ use bevy::{
         extract_resource::{ExtractResource, ExtractResourcePlugin},
         gpu_readback::{Readback, ReadbackComplete},
         render_asset::RenderAssets,
-        render_resource::{binding_types::storage_buffer, *},
+        render_resource::{
+            binding_types::{storage_buffer, storage_buffer_read_only},
+            *,
+        },
         renderer::{RenderContext, RenderDevice, RenderGraph},
         storage::{GpuShaderBuffer, ShaderBuffer},
     },
@@ -39,6 +42,7 @@ impl Plugin for LeavesPlugin {
 pub fn setup(
     mut commands: Commands,
     wind: Res<WindBuffer>,
+    weather: Res<crate::weather_render::WeatherGpu>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<FoliageMaterial>>,
@@ -61,33 +65,41 @@ pub fn setup(
             i as f32,
         );
     }
-    data.extend([Vec4::ZERO, Vec4::ZERO]);
+    data.extend([Vec4::ZERO; 12]);
     let particles = buffers.add(ShaderBuffer::from(data));
     commands
         .spawn(Readback::buffer_range(
             particles.clone(),
             (COUNT * 3 * 16) as u64,
-            32,
+            12 * 16,
         ))
         .observe(
             |event: On<ReadbackComplete>,
              mut commands: Commands,
              mut options: ResMut<crate::camera::RunOptions>| {
-                let data: Vec<Vec4> = event.to_shader_type();
-                if data.len() < 2 || data[1].w != 1.0 {
+                if options.gpu_verified {
                     return;
                 }
-                let p = Vec3::new(64.0, 8.0, -32.0);
-                let expected =
-                    crate::wind::sample_wind(p, 3.0, &crate::wind::WindSettings::default());
-                assert!(
-                    (data[0].truncate() - expected).length() < 0.002,
-                    "CPU/GPU wind mismatch"
-                );
-                assert!(
-                    (data[1].x - crate::terrain::height(p.x, p.z)).abs() < 0.002,
-                    "CPU/GPU terrain mismatch"
-                );
+                let data: Vec<Vec4> = event.to_shader_type();
+                if data.len() < 12 || data[11].w != 1.0 {
+                    return;
+                }
+                for i in 0..6 {
+                    let p = Vec3::new(64.0 - i as f32 * 31.7, 8.0, -32.0 + i as f32 * 19.1);
+                    let name = ["calm", "cinematic", "strong"][i % 3];
+                    let mut settings = crate::wind::WindSettings::preset(name);
+                    settings.angle = 0.65 + i as f32 * 0.7;
+                    settings.phase_correction = Vec2::new(i as f32 * 13.7, -(i as f32) * 7.1);
+                    let expected = crate::wind::sample_wind(p, 3.0 + i as f32 * 2.1, &settings);
+                    assert!(
+                        (data[i * 2].truncate() - expected).length() < 0.003,
+                        "CPU/GPU wind mismatch at case {i}"
+                    );
+                    assert!(
+                        (data[i * 2 + 1].x - crate::terrain::height(p.x, p.z)).abs() < 0.003,
+                        "CPU/GPU terrain mismatch"
+                    );
+                }
                 options.gpu_verified = true;
                 info!("GPU wind and terrain parity verified");
                 commands.entity(event.entity).despawn();
@@ -95,6 +107,7 @@ pub fn setup(
         );
     let emitters = buffers.add(ShaderBuffer::from(vec![Vec4::new(0.0, 0.0, 0.0, -1.0); 32]));
     let mat = materials.add(foliage::material(
+        &weather,
         wind.0.clone(),
         particles.clone(),
         3.0,
@@ -131,7 +144,7 @@ pub fn emitters(
     let mut data = vec![Vec4::new(0.0, 0.0, 0.0, -1.0); 32];
     for (i, t) in nearby.iter().take(16).enumerate() {
         data[i * 2] = t.position.extend(t.scale);
-        data[i * 2 + 1] = Vec4::new(t.rotation, 0.0, 0.0, 0.0);
+        data[i * 2 + 1] = Vec4::new(t.rotation, t.variant as f32, 0.0, 0.0);
     }
     if let Some(mut b) = buffers.get_mut(&handles.emitters) {
         b.set_data(data);
@@ -144,18 +157,22 @@ struct Pipeline {
 }
 #[derive(Resource)]
 struct Bindings(BindGroup);
-fn init_pipeline(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCache>) {
-    let layout = BindGroupLayoutDescriptor::new(
+fn leaf_bind_group_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
         "leaf simulation",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::COMPUTE,
             (
-                storage_buffer::<Vec<Vec4>>(true),
+                // The boolean controls dynamic offsets, not storage access.
+                storage_buffer_read_only::<Vec<Vec4>>(false),
                 storage_buffer::<Vec<Vec4>>(false),
-                storage_buffer::<Vec<Vec4>>(true),
+                storage_buffer_read_only::<Vec<Vec4>>(false),
             ),
         ),
-    );
+    )
+}
+fn init_pipeline(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCache>) {
+    let layout = leaf_bind_group_layout();
     let pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
         label: Some("leaf integration".into()),
         layout: vec![layout.clone()],
@@ -211,4 +228,38 @@ fn simulate(
     pass.set_pipeline(compute);
     pass.set_bind_group(0, &bindings.0, &[]);
     pass.dispatch_workgroups(COUNT as u32 / 64, 1, 1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaf_layout_matches_shader_access_without_dynamic_offsets() {
+        let layout = leaf_bind_group_layout();
+        assert_eq!(layout.entries.len(), 3);
+        for (binding, read_only) in [true, false, true].into_iter().enumerate() {
+            let entry = &layout.entries[binding];
+            assert_eq!(entry.binding, binding as u32);
+            assert_eq!(entry.visibility, ShaderStages::COMPUTE);
+            assert_eq!(entry.count, None);
+            let BindingType::Buffer {
+                ty,
+                has_dynamic_offset,
+                ..
+            } = entry.ty
+            else {
+                panic!("binding {binding} must be a storage buffer");
+            };
+            assert_eq!(
+                ty,
+                BufferBindingType::Storage { read_only },
+                "binding {binding}"
+            );
+            assert!(
+                !has_dynamic_offset,
+                "binding {binding} receives no dynamic offsets"
+            );
+        }
+    }
 }

@@ -37,6 +37,12 @@ pub fn normal(x: f32, z: f32) -> Vec3 {
     .normalize()
 }
 pub fn meadow_color(x: f32, z: f32) -> Vec4 {
+    if (x - 300.).abs() < 120.
+        && (z + 250.).abs() < 120.
+        && (x - crate::foliage::woodland_path(z)).abs() < 2.
+    {
+        return Vec4::new(0.22, 0.19, 0.13, 1.);
+    }
     let patch = ((x * 0.026).sin() * (z * 0.033 + 0.7).cos() * 0.5 + 0.5).clamp(0.0, 1.0);
     Vec4::new(0.105, 0.155, 0.035, 1.0).lerp(Vec4::new(0.30, 0.25, 0.075, 1.0), patch)
 }

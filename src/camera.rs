@@ -28,9 +28,22 @@ pub struct Hud;
 pub struct DebugView(pub u8);
 #[derive(Resource, Default)]
 pub struct RunOptions {
+    pub initial_view: usize,
     pub smoke: bool,
     pub gpu_verified: bool,
+    pub cloud_verified: bool,
     pub benchmark: bool,
+    pub benchmark_skip: std::collections::HashSet<String>,
+    pub benchmark_seconds: f32,
+    pub benchmark_stationary: bool,
+    pub benchmark_path: bool,
+    pub benchmark_start: Option<std::time::Instant>,
+    pub benchmark_wall: Option<std::time::Instant>,
+    pub benchmark_epoch: Option<std::time::Instant>,
+    pub benchmark_stable: u32,
+    pub benchmark_output: Option<std::path::PathBuf>,
+    pub benchmark_rows: Vec<(f64, f32, usize, usize, u64, f32, usize)>,
+    pub phase_samples: [Vec<f32>; 3],
     pub capture: bool,
     pub frames: u32,
     pub samples: Vec<f32>,
@@ -43,6 +56,12 @@ pub fn bookmark(index: usize) -> Transform {
             2.2,
             Vec3::new(18.0, terrain::height(18.0, -22.0) + 6.0, -22.0),
         ),
+        3 => (
+            300.,
+            -222.,
+            2.2,
+            Vec3::new(300., terrain::height(300., -270.) + 8., -270.),
+        ),
         2 => (-140.0, 160.0, 48.0, Vec3::new(0.0, 4.0, -100.0)),
         _ => (
             -12.0,
@@ -53,11 +72,15 @@ pub fn bookmark(index: usize) -> Transform {
     };
     Transform::from_xyz(x, terrain::height(x, z) + y, z).looking_at(target, Vec3::Y)
 }
-pub fn setup(mut commands: Commands, mut mediums: ResMut<Assets<ScatteringMedium>>) {
+pub fn setup(
+    mut commands: Commands,
+    mut mediums: ResMut<Assets<ScatteringMedium>>,
+    options: Res<RunOptions>,
+) {
     commands.spawn(Atmosphere::earth(
         mediums.add(ScatteringMedium::earth(128, 128)),
     ));
-    let transform = bookmark(0);
+    let transform = bookmark(options.initial_view);
     let (yaw, pitch, _) = transform.rotation.to_euler(EulerRot::YXZ);
     commands.spawn((
         Name::new("Explorer"),
@@ -74,6 +97,7 @@ pub fn setup(mut commands: Commands, mut mediums: ResMut<Assets<ScatteringMedium
             ..default()
         }),
         Msaa::Sample4,
+        bevy::light::ShadowFilteringMethod::Gaussian,
         Hdr,
         ContactShadows {
             linear_steps: 8,
@@ -90,31 +114,33 @@ pub fn setup(mut commands: Commands, mut mediums: ResMut<Assets<ScatteringMedium
         AtmosphereEnvironmentMapLight::default(),
         DistanceFog {
             color: Color::srgb(0.65, 0.71, 0.73),
-            falloff: FogFalloff::Exponential { density: 0.0011 },
+            falloff: FogFalloff::Exponential { density: 0.0 },
             ..default()
         },
     ));
     commands.spawn((
-        Name::new("Late afternoon sun"),
+        Name::new("Sun / moon"),
+        bevy::camera::visibility::RenderLayers::from_layers(&[0, 1]),
         DirectionalLight {
             illuminance: 65000.0,
             color: Color::srgb(1.0, 0.85, 0.66),
-            shadow_maps_enabled: true,
-            contact_shadows_enabled: true,
+            shadow_maps_enabled: !options.benchmark_skip.contains("shadows"),
+            contact_shadows_enabled: !options.benchmark_skip.contains("contact"),
             ..default()
         },
         Transform::from_xyz(-0.65, 0.42, -0.55).looking_at(Vec3::ZERO, Vec3::Y),
         CascadeShadowConfigBuilder {
-            num_cascades: 3,
-            maximum_distance: 180.0,
-            first_cascade_far_bound: 22.0,
+            num_cascades: 4,
+            maximum_distance: 320.0,
+            first_cascade_far_bound: 16.0,
             ..default()
         }
         .build(),
     ));
+    commands.insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 });
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.68, 0.78, 1.0),
-        brightness: 180.0,
+        brightness: 0.0,
         ..default()
     });
     commands.spawn((
@@ -150,6 +176,7 @@ pub fn setup(mut commands: Commands, mut mediums: ResMut<Assets<ScatteringMedium
     ));
 }
 pub fn controls(
+    visual: Option<Res<crate::capture::VisualTest>>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     mouse: Res<AccumulatedMouseMotion>,
@@ -163,6 +190,9 @@ pub fn controls(
     mut hud: Single<&mut Visibility, With<Hud>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    if visual.is_some() {
+        return;
+    }
     let (transform, explorer) = &mut *camera;
     if keys.just_pressed(KeyCode::Escape) {
         exit.write(AppExit::Success);
@@ -218,9 +248,14 @@ pub fn controls(
     } else {
         transform.translation.y = transform.translation.y.clamp(ground, 450.0);
     }
-    for (i, key) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
-        .iter()
-        .enumerate()
+    for (i, key) in [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+    ]
+    .iter()
+    .enumerate()
     {
         if keys.just_pressed(*key) {
             **transform = bookmark(i);
@@ -246,10 +281,18 @@ pub fn controls(
         wind.speed = (wind.speed - time.delta_secs() * 1.5).max(0.0);
     }
     if keys.just_pressed(KeyCode::KeyG) {
-        wind.gust = if wind.gust > 0.1 { 0.0 } else { 0.7 };
+        wind.gust = if wind.gust > 0.1 {
+            0.0
+        } else {
+            WindSettings::default().gust
+        };
     }
     if keys.just_pressed(KeyCode::KeyL) {
-        wind.leaf_rate = if wind.leaf_rate > 0.0 { 0.0 } else { 1.0 };
+        wind.leaf_rate = if wind.leaf_rate > 0.0 {
+            0.0
+        } else {
+            WindSettings::default().leaf_rate
+        };
     }
     if keys.just_pressed(KeyCode::KeyV) {
         debug.0 = (debug.0 + 1) % 3;
@@ -275,6 +318,8 @@ pub fn controls(
     }
 }
 pub fn hud(
+    lighting: Res<crate::lighting::Lighting>,
+    weather: Res<crate::weather::WeatherState>,
     time: Res<Time>,
     wind: Res<WindSettings>,
     clock: Res<WindClock>,
@@ -286,7 +331,7 @@ pub fn hud(
     *average = *average * 0.95 + time.delta_secs() * 0.05;
     let (resident, pending) = streaming.counts();
     text.0 = format!(
-        "{}  ·  {:.0} FPS  ·  WIND {:.1} m/s {}\n{} patches / {} loading  ·  {} detail\n\nWASD move  ·  RMB look  ·  Shift faster  ·  F fly/walk\n1–3 viewpoints  ·  Arrows wind  ·  Space pause\nG gusts  ·  L leaves  ·  V debug  ·  F2 quality\nF1 hide controls  ·  F12 photograph  ·  Esc exit",
+        "{}  ·  {:.0} FPS  ·  WIND {:.1} m/s {}\n{} patches / {} loading  ·  {} detail\n\nWASD move  ·  RMB look  ·  Shift faster  ·  F fly/walk\n1–4 viewpoints  ·  Arrows wind  ·  Space pause\nG gusts  ·  L leaves  ·  V debug  ·  F2 quality\nF1 hide controls  ·  F12 photograph  ·  Esc exit",
         if camera.flying { "FLY" } else { "WALK" },
         1.0 / average.max(0.0001),
         wind.speed,
@@ -299,6 +344,16 @@ pub fn hud(
             "Reduced"
         }
     );
+    text.0.push_str(&format!(
+        "\nTime {:.2}h · {:.3}× · T hold · [ ] hour · , . speed",
+        lighting.hour, lighting.speed
+    ));
+    text.0.push_str(&format!(
+        "\nWeather: {} · {} · blend {:.1}/5s\nN next weather · P hold/resume cycle",
+        weather.target.name(),
+        if weather.automatic { "AUTO" } else { "HELD" },
+        weather.blend
+    ));
 }
 pub fn debug_view(
     mut gizmos: Gizmos,
@@ -332,6 +387,9 @@ pub fn debug_view(
     }
 }
 pub fn automation(
+    look: Res<crate::look::LookSettings>,
+    weather_gpu: Res<crate::weather_render::WeatherGpu>,
+    weather: Res<crate::weather::WeatherState>,
     mut options: ResMut<RunOptions>,
     time: Res<Time>,
     mut commands: Commands,
@@ -341,20 +399,91 @@ pub fn automation(
 ) {
     options.frames += 1;
     if options.benchmark {
-        let t = time.elapsed_secs() * 0.035;
-        let p = Vec3::new(
-            t.sin() * 700.0,
-            terrain::height(t.sin() * 700.0, t.cos() * 700.0) + 12.0,
-            t.cos() * 700.0,
-        );
-        camera.0.translation = p;
-        camera.0.look_at(Vec3::new(0.0, 12.0, 0.0), Vec3::Y);
-        let (y, p, _) = camera.0.rotation.to_euler(EulerRot::YXZ);
-        camera.1.yaw = y;
-        camera.1.pitch = p;
-        camera.1.flying = true;
-        if options.frames > 300 {
-            options.samples.push(time.delta_secs() * 1000.0);
+        let now = std::time::Instant::now();
+        let epoch = *options.benchmark_epoch.get_or_insert(now);
+        let dt = options
+            .benchmark_wall
+            .replace(now)
+            .map_or(0., |last| now.duration_since(last).as_secs_f32() * 1000.);
+        let ready = weather_gpu
+            .pipelines_ready
+            .load(std::sync::atomic::Ordering::Acquire)
+            && streaming.counts().0 > 100
+            && streaming.probes_ready()
+            && options.gpu_verified
+            && options.cloud_verified
+            && weather_gpu
+                .haze_ready
+                .load(std::sync::atomic::Ordering::Acquire)
+            && (!look.ethereal
+                || (weather_gpu
+                    .look_ready
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    && weather_gpu
+                        .probes_ready
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        == streaming.probe_generation));
+        if options.benchmark_start.is_none() {
+            options.benchmark_stable = if ready {
+                options.benchmark_stable + 1
+            } else {
+                0
+            };
+            assert!(
+                epoch.elapsed().as_secs_f32() < 180.,
+                "benchmark readiness timed out"
+            );
+            if options.benchmark_stable >= 60 && epoch.elapsed().as_secs_f32() >= 30. {
+                options.benchmark_start = Some(now);
+                info!("BENCHMARK ready startup_seconds={:.3}", time.elapsed_secs());
+            }
+        } else {
+            let elapsed = now
+                .duration_since(options.benchmark_start.unwrap())
+                .as_secs_f64();
+            options.samples.push(dt);
+            options.phase_samples[weather.benchmark_phase()].push(dt);
+            options.benchmark_rows.push((
+                elapsed,
+                dt,
+                streaming.counts().0,
+                streaming.counts().1,
+                weather_gpu
+                    .uploads
+                    .bytes
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                streaming.stream_ms,
+                weather.benchmark_phase(),
+            ));
+        }
+        if options.benchmark_path {
+            let seconds = options
+                .benchmark_start
+                .map_or(0., |start| start.elapsed().as_secs_f32());
+            *camera.0 = bookmark(3);
+            camera.0.translation.z -= seconds * 4.;
+            let path = crate::foliage::woodland_path(camera.0.translation.z);
+            camera.0.translation.x +=
+                (path - camera.0.translation.x) * (seconds / 2.).clamp(0., 1.);
+            camera.0.translation.y =
+                terrain::height(camera.0.translation.x, camera.0.translation.z) + 2.2;
+            camera.1.flying = true;
+        } else if !options.benchmark_stationary {
+            let t = options
+                .benchmark_start
+                .map_or(0., |start| start.elapsed().as_secs_f32())
+                * 0.035;
+            let p = Vec3::new(
+                t.sin() * 700.0,
+                terrain::height(t.sin() * 700.0, t.cos() * 700.0) + 12.0,
+                t.cos() * 700.0,
+            );
+            camera.0.translation = p;
+            camera.0.look_at(Vec3::new(0.0, 12.0, 0.0), Vec3::Y);
+            let (y, p, _) = camera.0.rotation.to_euler(EulerRot::YXZ);
+            camera.1.yaw = y;
+            camera.1.pitch = p;
+            camera.1.flying = true;
         }
     }
     if options.capture && options.frames == 600 {
@@ -364,7 +493,10 @@ pub fn automation(
             .observe(save_to_disk("captures/overview.png"));
     }
     if (options.smoke && options.frames >= 720)
-        || (options.benchmark && time.elapsed_secs() >= 600.0)
+        || (options.benchmark
+            && options
+                .benchmark_start
+                .is_some_and(|start| start.elapsed().as_secs_f32() >= options.benchmark_seconds))
     {
         if !options.samples.is_empty() {
             options.samples.sort_by(f32::total_cmp);
@@ -377,9 +509,83 @@ pub fn automation(
                 streaming.peak_resident
             );
         }
+        if let Some(path) = &options.benchmark_output {
+            use std::io::Write;
+            let mut file = std::io::BufWriter::new(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .expect("new benchmark output file"),
+            );
+            writeln!(
+                file,
+                "elapsed_s,frame_ms,resident,pending,probe_upload_bytes,stream_ms,phase"
+            )
+            .unwrap();
+            for (elapsed, ms, resident, pending, bytes, stream_ms, phase) in &options.benchmark_rows
+            {
+                writeln!(
+                    file,
+                    "{elapsed:.6},{ms:.6},{resident},{pending},{bytes},{stream_ms:.6},{phase}"
+                )
+                .unwrap();
+            }
+        }
+        if !options.samples.is_empty() {
+            let s = &options.samples;
+            info!(
+                "BENCHMARK p99={:.2}ms over16_67={} over33_33={} over50={} samples={}",
+                s[s.len() * 99 / 100],
+                s.iter().filter(|v| **v > 16.666667).count(),
+                s.iter().filter(|v| **v > 33.333334).count(),
+                s.iter().filter(|v| **v > 50.).count(),
+                s.len()
+            );
+        }
+        for (label, samples) in ["initial", "transition", "settled"]
+            .into_iter()
+            .zip(&mut options.phase_samples)
+        {
+            if samples.is_empty() {
+                continue;
+            }
+            samples.sort_by(f32::total_cmp);
+            let n = samples.len();
+            info!(
+                "BENCHMARK phase={} samples={} median={:.2}ms p95={:.2}ms max={:.2}ms over50ms={}",
+                label,
+                n,
+                samples[n / 2],
+                samples[n * 95 / 100],
+                samples[n - 1],
+                samples.iter().filter(|v| **v > 50.).count()
+            );
+        }
+        info!(
+            "TRANSPORT generation={} visibility_bytes={} queued={} uploads_this_frame={}",
+            streaming.probe_generation,
+            streaming.probe_data.len() * 16,
+            streaming.counts().1,
+            streaming.uploads_this_frame
+        );
         assert!(
-            !options.smoke || options.gpu_verified,
-            "GPU wind/terrain parity was not verified"
+            !options.smoke
+                || ((!look.ethereal
+                    || (streaming.probes_ready()
+                        && weather_gpu
+                            .look_ready
+                            .load(std::sync::atomic::Ordering::Acquire)
+                        && weather_gpu
+                            .probes_ready
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            == streaming.probe_generation))
+                    && options.gpu_verified
+                    && options.cloud_verified
+                    && weather_gpu
+                        .haze_ready
+                        .load(std::sync::atomic::Ordering::Acquire)),
+            "GPU wind/terrain parity or cloud checks were not verified"
         );
         info!(
             "SMOKE completed: {} frames, {} generated patches",
