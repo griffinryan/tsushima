@@ -8,8 +8,23 @@ use bevy::{
 };
 const SIDE: usize = 256;
 
-pub fn bake(wood: &Mesh, canopy: &Mesh) -> (Mesh, Image) {
+pub fn bake(wood: &Mesh, canopy: &Mesh) -> (Mesh, Image, Image) {
+    let height = [wood, canopy]
+        .into_iter()
+        .filter_map(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+        .filter_map(|a| {
+            if let VertexAttributeValues::Float32x3(p) = a {
+                Some(p)
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .map(|p| p[1])
+        .fold(13.5_f32, f32::max)
+        + 0.5;
     let mut pixels = vec![0u8; SIDE * SIDE * 2 * 4];
+    let mut normal_pixels = vec![128u8; SIDE * SIDE * 2 * 4];
     let mut depth = vec![f32::NEG_INFINITY; SIDE * SIDE * 2];
     for view in 0..2 {
         for mesh in [wood, canopy] {
@@ -20,6 +35,11 @@ pub fn bake(wood: &Mesh, canopy: &Mesh) -> (Mesh, Image) {
             };
             let Some(VertexAttributeValues::Float32x4(colors)) =
                 mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            else {
+                continue;
+            };
+            let Some(VertexAttributeValues::Float32x3(normals)) =
+                mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
             else {
                 continue;
             };
@@ -34,7 +54,7 @@ pub fn bake(wood: &Mesh, canopy: &Mesh) -> (Mesh, Image) {
                         let (horizontal, depth) = if view == 0 { (p.x, p.z) } else { (p.z, -p.x) };
                         Vec3::new(
                             (horizontal / 14.0 + 0.5) * SIDE as f32,
-                            (1.0 - (p.y + 0.5) / 14.0) * SIDE as f32,
+                            (1.0 - (p.y + 0.5) / height) * SIDE as f32,
                             depth,
                         )
                     })
@@ -69,6 +89,23 @@ pub fn bake(wood: &Mesh, canopy: &Mesh) -> (Mesh, Image) {
                         let pixel = y as usize * SIDE * 2 + view * SIDE + x as usize;
                         if d > depth[pixel] {
                             depth[pixel] = d;
+                            let normal = (Vec3::from(normals[triangle[0] as usize]) * u
+                                + Vec3::from(normals[triangle[1] as usize]) * v
+                                + Vec3::from(normals[triangle[2] as usize]) * w)
+                                .normalize_or_zero();
+                            let axis = if view == 0 { Vec3::X } else { Vec3::Z };
+                            let mapped = Vec3::new(
+                                normal.dot(axis),
+                                -normal.y,
+                                normal.dot(axis.cross(Vec3::Y)),
+                            );
+                            let mapped = if mapped.z < 0. { -mapped } else { mapped };
+                            normal_pixels[pixel * 4..pixel * 4 + 4].copy_from_slice(&[
+                                (mapped.x * 127. + 128.) as u8,
+                                (mapped.y * 127. + 128.) as u8,
+                                (mapped.z * 127. + 128.) as u8,
+                                255,
+                            ]);
                             pixels[pixel * 4..pixel * 4 + 4]
                                 .copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
                         }
@@ -96,8 +133,8 @@ pub fn bake(wood: &Mesh, canopy: &Mesh) -> (Mesh, Image) {
         for (x, y, u, v) in [
             (-7.0, -0.5, 0.0, 1.0),
             (7.0, -0.5, 1.0, 1.0),
-            (-7.0, 13.5, 0.0, 0.0),
-            (7.0, 13.5, 1.0, 0.0),
+            (-7.0, height - 0.5, 0.0, 0.0),
+            (7.0, height - 0.5, 1.0, 0.0),
         ] {
             g.vertex(
                 axis * x + Vec3::Y * y,
@@ -110,5 +147,18 @@ pub fn bake(wood: &Mesh, canopy: &Mesh) -> (Mesh, Image) {
         g.triangle(base, base + 1, base + 2);
         g.triangle(base + 1, base + 3, base + 2);
     }
-    (g.mesh(), image)
+    let normal_image = Image::new(
+        Extent3d {
+            width: (SIDE * 2) as u32,
+            height: SIDE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        normal_pixels,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    let mut mesh = g.mesh();
+    mesh.generate_tangents().expect("impostor tangent frame");
+    (mesh, image, normal_image)
 }

@@ -43,7 +43,7 @@ fn sources() -> Sources {
         }
     }
     collect(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/shaders"),
+        &PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join("assets/shaders"),
         &mut sources,
     );
     sources
@@ -76,7 +76,10 @@ fn compile(path: &str, flags: &[&str]) {
     let sources = sources();
     let mut composer = Composer::default();
     let mut defs: HashMap<_, _> = [
-        ("MATERIAL_BIND_GROUP", 3),
+        (
+            "MATERIAL_BIND_GROUP",
+            if path.ends_with("haze.wgsl") { 1 } else { 3 },
+        ),
         ("MAX_CASCADES_PER_LIGHT", 4),
         ("MAX_DIRECTIONAL_LIGHTS", 10),
         ("MAX_RECT_LIGHTS", 10),
@@ -88,8 +91,10 @@ fn compile(path: &str, flags: &[&str]) {
     for flag in flags {
         defs.insert(flag.to_string(), ShaderDefValue::Bool(true));
     }
-    let source =
-        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap();
+    let source = std::fs::read_to_string(
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(path),
+    )
+    .unwrap();
     for import in get_preprocessor_data(&source).1 {
         add(&import.import, &sources, &mut composer, &defs);
     }
@@ -134,6 +139,7 @@ fn foliage_shadow_compiles() {
             "VERTEX_OUTPUT_INSTANCE_INDEX",
             "VISIBILITY_RANGE_DITHER",
             "UNCLIPPED_DEPTH_ORTHO_EMULATION",
+            "FOLIAGE_SHADOW_PASS",
         ],
     );
 }
@@ -152,4 +158,54 @@ fn foliage_depth_normal_compiles() {
             "VERTEX_OUTPUT_INSTANCE_INDEX",
         ],
     );
+}
+
+#[test]
+fn weather_shaders_compile() {
+    compile("assets/shaders/weather_compute.wgsl", &[]);
+    compile(
+        "assets/shaders/weather_composite.wgsl",
+        &["VERTEX_POSITIONS"],
+    );
+    compile(
+        "assets/shaders/weather_surface.wgsl",
+        &[
+            "VERTEX_POSITIONS",
+            "VERTEX_NORMALS",
+            "VERTEX_UVS_A",
+            "VERTEX_UVS_B",
+            "VERTEX_COLORS",
+            "VERTEX_OUTPUT_INSTANCE_INDEX",
+            "VISIBILITY_RANGE_DITHER",
+            "ENVIRONMENT_MAP",
+            "STANDARD_MATERIAL_DIFFUSE_TRANSMISSION",
+        ],
+    );
+    compile(
+        "assets/shaders/rain.wgsl",
+        &[
+            "VERTEX_POSITIONS",
+            "VERTEX_NORMALS",
+            "VERTEX_UVS_A",
+            "VERTEX_UVS_B",
+            "VERTEX_COLORS",
+        ],
+    );
+}
+
+#[test]
+fn haze_compiles() {
+    compile("assets/shaders/haze_integrate.wgsl", &[]);
+    compile("assets/shaders/haze.wgsl", &["MULTISAMPLED"]);
+    compile("assets/shaders/haze.wgsl", &[]);
+}
+
+#[test]
+fn sky_relighting_compiles() {
+    compile("assets/shaders/sky_relight.wgsl", &[]);
+}
+
+#[test]
+fn ethereal_display_pipeline_compiles() {
+    compile("assets/shaders/look.wgsl", &[]);
 }
