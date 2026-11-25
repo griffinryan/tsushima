@@ -1,4 +1,4 @@
-//! Two-pass froxel haze: 128×64×64 cells, stored in a 2D atlas.
+//! Froxel scatter, linear-time column integration, and depth-aware composition.
 use crate::weather_render::WeatherGpu;
 use bevy::shader::ShaderDefVal;
 use bevy::{
@@ -37,15 +37,16 @@ impl Plugin for HazePlugin {
 #[derive(Component)]
 struct HazeView {
     viewport: UVec4,
-    visibility_id: BufferId,
+    resources: ([BufferId; 3], [TextureViewId; 3], SamplerId),
+    dimensions: UVec3,
     scatter: CachedRenderPipelineId,
     composite: CachedRenderPipelineId,
-    integrate: CachedRenderPipelineId,
+    integrate: CachedComputePipelineId,
     scatter_bind: BindGroup,
     composite_bind: BindGroup,
     integrate_bind: BindGroup,
     atlas: TextureView,
-    integrated: TextureView,
+    _integrated: TextureView,
 }
 fn prepare(
     mut commands: Commands,
@@ -55,6 +56,7 @@ fn prepare(
     keys: Res<ViewKeyCache>,
     assets: Res<AssetServer>,
     gpu: Option<Res<WeatherGpu>>,
+    quality: Res<crate::quality::QualitySettings>,
     buffers: Res<RenderAssets<GpuShaderBuffer>>,
     images: Res<RenderAssets<GpuImage>>,
     views: Query<(Entity, &ExtractedView, &ViewDepthTexture, Option<&HazeView>)>,
@@ -72,8 +74,21 @@ fn prepare(
         return;
     };
     for (entity, view, depth, old) in &views {
+        let resources = (
+            [
+                weather.buffer.id(),
+                visibility.buffer.id(),
+                irradiance.buffer.id(),
+            ],
+            [
+                depth.view().id(),
+                shadows.texture_view.id(),
+                sky.texture_view.id(),
+            ],
+            shadows.sampler.id(),
+        );
         if old.is_some_and(|h| {
-            h.viewport == view.viewport && h.visibility_id == visibility.buffer.id()
+            h.viewport == view.viewport && h.resources == resources && h.dimensions == quality.haze
         }) {
             continue;
         }
@@ -117,15 +132,17 @@ fn prepare(
                 .create_texture(&TextureDescriptor {
                     label: Some("haze froxels"),
                     size: Extent3d {
-                        width: 128,
-                        height: 64 * 64,
+                        width: quality.haze.x,
+                        height: quality.haze.y * quality.haze.z,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: TextureDimension::D2,
                     format: TextureFormat::Rgba16Float,
-                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+                    usage: TextureUsages::TEXTURE_BINDING
+                        | TextureUsages::RENDER_ATTACHMENT
+                        | TextureUsages::STORAGE_BINDING,
                     view_formats: &[],
                 })
                 .create_view(&TextureViewDescriptor::default())
@@ -150,10 +167,37 @@ fn prepare(
             )
         };
         let scatter_bind = bind(&shadows.texture_view, &shadows.texture_view);
-        let integrate_bind = bind(&atlas, &shadows.texture_view);
+        let integrate_layout = BindGroupLayoutDescriptor::new(
+            "haze column integration",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::COMPUTE,
+                (
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                ),
+            ),
+        );
+        let integrate_bind = device.create_bind_group(
+            "haze column integration",
+            &cache.get_bind_group_layout(&integrate_layout),
+            &BindGroupEntries::sequential((&atlas, &integrated)),
+        );
         let composite_bind = bind(&atlas, &integrated);
         let shader = assets.load("shaders/haze.wgsl");
         let mut defs = vec![ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 1)];
+        defs.extend([
+            ShaderDefVal::UInt("HAZE_WIDTH".into(), quality.haze.x),
+            ShaderDefVal::UInt("HAZE_HEIGHT".into(), quality.haze.y),
+            ShaderDefVal::UInt("HAZE_DEPTH".into(), quality.haze.z),
+        ]);
+        let integrate = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("haze column integration".into()),
+            layout: vec![integrate_layout],
+            shader: assets.load("shaders/haze_integrate.wgsl"),
+            shader_defs: defs.clone(),
+            entry_point: Some("integrate".into()),
+            ..default()
+        });
         if multisampled {
             defs.push("MULTISAMPLED".into());
         }
@@ -190,9 +234,10 @@ fn prepare(
         };
         commands.entity(entity).insert(HazeView {
             viewport: view.viewport,
-            visibility_id: visibility.buffer.id(),
+            resources,
+            dimensions: quality.haze,
             scatter: pipeline("scatter", TextureFormat::Rgba16Float, None),
-            integrate: pipeline("integrate", TextureFormat::Rgba16Float, None),
+            integrate,
             composite: pipeline(
                 "composite",
                 view.target_format,
@@ -202,7 +247,7 @@ fn prepare(
             composite_bind,
             integrate_bind,
             atlas,
-            integrated,
+            _integrated: integrated,
         });
     }
 }
@@ -221,7 +266,7 @@ fn render_haze(
     }
     let (Some(scatter), Some(integrate), Some(composite)) = (
         cache.get_render_pipeline(haze.scatter),
-        cache.get_render_pipeline(haze.integrate),
+        cache.get_compute_pipeline(haze.integrate),
         cache.get_render_pipeline(haze.composite),
     ) else {
         return;
@@ -243,19 +288,6 @@ fn render_haze(
             },
         ),
         (
-            integrate,
-            &haze.integrate_bind,
-            RenderPassColorAttachment {
-                view: &haze.integrated,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Clear(default()),
-                    store: StoreOp::Store,
-                },
-            },
-        ),
-        (
             composite,
             &haze.composite_bind,
             target.get_color_attachment(),
@@ -264,11 +296,25 @@ fn render_haze(
     .into_iter()
     .enumerate()
     {
+        if i == 1 {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("haze integration"),
+                    timestamp_writes: profile.compute("haze_integrate"),
+                });
+            pass.set_pipeline(integrate);
+            pass.set_bind_group(0, &haze.integrate_bind, &[]);
+            pass.dispatch_workgroups(
+                haze.dimensions.x.div_ceil(8),
+                haze.dimensions.y.div_ceil(8),
+                1,
+            );
+        }
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
-                timestamp_writes: profile
-                    .render(["haze_scatter", "haze_integrate", "haze_composite"][i]),
+                timestamp_writes: profile.render(["haze_scatter", "haze_composite"][i]),
                 label: Some("haze"),
                 color_attachments: &[Some(attachment)],
                 ..default()

@@ -323,6 +323,7 @@ struct Pipelines {
 }
 #[derive(Resource)]
 struct Bindings {
+    resources: ([BufferId; 2], [TextureId; 6], TextureViewId, SamplerId),
     clouds: BindGroup,
     shadows: BindGroup,
     specular: Vec<BindGroup>,
@@ -373,6 +374,7 @@ fn prepare(
     mut commands: Commands,
     pipelines: Res<Pipelines>,
     skies: Query<&bevy::pbr::resources::AtmosphereTextures>,
+    old: Option<Res<Bindings>>,
     gpu: Option<Res<WeatherGpu>>,
     buffers: Res<RenderAssets<GpuShaderBuffer>>,
     images: Res<RenderAssets<GpuImage>>,
@@ -401,6 +403,15 @@ fn prepare(
     let Some(checks) = buffers.get(&gpu.checks) else {
         return;
     };
+    let resources = (
+        [buffer.buffer.id(), checks.buffer.id()],
+        [clouds, shadows, specular, diffuse, noise, environment].map(|image| image.texture.id()),
+        sky.sky_view_lut.default_view.id(),
+        noise.sampler.id(),
+    );
+    if old.as_ref().is_some_and(|old| old.resources == resources) {
+        return;
+    }
     let binding = |image: &GpuImage, mip, input: &GpuImage| {
         let view = image.texture.create_view(&TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),
@@ -423,6 +434,7 @@ fn prepare(
         )
     };
     commands.insert_resource(Bindings {
+        resources,
         clouds: binding(clouds, 0, environment),
         shadows: binding(shadows, 0, environment),
         specular: (0..6).map(|m| binding(specular, m, environment)).collect(),

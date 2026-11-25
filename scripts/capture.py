@@ -22,7 +22,7 @@ def main():
     p.add_argument("--weather", choices=["clear", "cloudy", "foggy", "rain"], default="clear")
     p.add_argument("--weather-transition-to", choices=["clear", "cloudy", "foggy", "rain"])
     p.add_argument("--weather-cycle", action="store_true")
-    p.add_argument("--cloud-quality", choices=["half", "quarter"], default="half")
+    p.add_argument("--cloud-quality", choices=["half", "quarter"])
     p.add_argument("--duration", type=float, default=8)
     p.add_argument("--capture-fps", type=int, default=30)
     p.add_argument("--no-build", action="store_true")
@@ -32,6 +32,7 @@ def main():
     p.add_argument("--camera-travel", action="store_true")
     p.add_argument("--live-lighting-noise", action="store_true")
     p.add_argument("--review-matrix", action="store_true", help="64 stills: four views × four times × four weather states")
+    p.add_argument("--quality", choices=["balanced", "cinematic"], default="balanced")
     p.add_argument("--look", choices=["baseline", "ethereal"], default="ethereal")
     p.add_argument("--exposure-ev100", type=float)
     a = p.parse_args()
@@ -57,7 +58,8 @@ def main():
     for view in (["matrix"] if a.review_matrix else (["meadow", "grove", "vista", "woodland"] if a.view == "all" else [a.view])):
         frames = output / view
         frames.mkdir()
-        weather_args = ["--weather", a.weather, "--cloud-quality", a.cloud_quality, "--time-of-day", str(a.time_of_day), "--day-length", str(a.day_length)]
+        weather_args = ["--quality", a.quality, "--weather", a.weather, "--time-of-day", str(a.time_of_day), "--day-length", str(a.day_length)]
+        if a.cloud_quality: weather_args += ["--cloud-quality", a.cloud_quality]
         weather_args += ["--look", a.look]
         if a.review_matrix:
             weather_args += ["--review-matrix"]

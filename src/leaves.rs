@@ -211,6 +211,7 @@ fn prepare(
     )));
 }
 fn simulate(
+    profile: Res<crate::gpu_profile::GpuProfile>,
     mut context: RenderContext,
     pipeline: Res<Pipeline>,
     bindings: Option<Res<Bindings>>,
@@ -224,7 +225,10 @@ fn simulate(
     };
     let mut pass = context
         .command_encoder()
-        .begin_compute_pass(&ComputePassDescriptor::default());
+        .begin_compute_pass(&ComputePassDescriptor {
+            label: Some("leaves"),
+            timestamp_writes: profile.compute("leaves"),
+        });
     pass.set_pipeline(compute);
     pass.set_bind_group(0, &bindings.0, &[]);
     pass.dispatch_workgroups(COUNT as u32 / 64, 1, 1);

@@ -22,6 +22,9 @@ impl Plugin for GpuProfilePlugin {
     fn build(&self, app: &mut App) {
         let enabled = std::env::args().any(|a| a == "--profile-gpu");
         if enabled {
+            app.init_resource::<MainStages>()
+                .add_systems(First, main_begin)
+                .add_systems(Last, main_end);
             app.add_plugins((
                 bevy::render::diagnostic::RenderDiagnosticsPlugin,
                 bevy::diagnostic::LogDiagnosticsPlugin::default(),
@@ -38,6 +41,12 @@ impl Plugin for GpuProfilePlugin {
                         cpu_prepared
                             .after(RenderSystems::Prepare)
                             .before(RenderSystems::Render),
+                        window_begin
+                            .in_set(RenderSystems::PrepareViews)
+                            .before(bevy::render::view::window::prepare_windows),
+                        window_end
+                            .in_set(RenderSystems::PrepareViews)
+                            .after(bevy::render::view::window::prepare_windows),
                         cpu_rendered
                             .after(RenderSystems::Render)
                             .before(RenderSystems::Cleanup),
@@ -64,7 +73,7 @@ pub struct GpuProfile {
     skipped: std::collections::HashSet<String>,
     labels: Mutex<Vec<&'static str>>,
     pending: Arc<AtomicUsize>,
-    totals: Arc<Mutex<BTreeMap<&'static str, (usize, f64, f64)>>>,
+    totals: Arc<Mutex<BTreeMap<&'static str, Vec<f64>>>>,
 }
 fn init(mut commands: Commands, enabled: Res<Enabled>, device: Res<RenderDevice>) {
     let args: Vec<_> = std::env::args().collect();
@@ -200,16 +209,14 @@ fn resolve(
                 let end = u64::from_le_bytes(bytes[8..].try_into().unwrap());
                 let ms = end.saturating_sub(begin) as f64 * period;
                 let total = totals.entry(label).or_default();
-                total.0 += 1;
-                total.1 += ms;
-                total.2 = total.2.max(ms);
-                if total.0.is_multiple_of(120) {
+                total.push(ms);
+                if total.len() == 120 {
+                    total.sort_by(f64::total_cmp);
                     info!(
-                        "GPU_PROFILE pass={label} samples={} mean_ms={:.3} max_ms={:.3}",
-                        total.0,
-                        total.1 / total.0 as f64,
-                        total.2
+                        "GPU_PROFILE pass={label} window_samples=120 mean_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3}",
+                        total.iter().sum::<f64>() / 120., total[113], total[118], total[119]
                     );
+                    total.clear();
                 }
             }
             drop(data);
@@ -226,6 +233,8 @@ fn resolve(
 struct CpuStages {
     start: std::time::Instant,
     prepare_ms: f64,
+    window_start: std::time::Instant,
+    window_ms: f64,
     submit_ms: f64,
     frames: u32,
 }
@@ -234,6 +243,8 @@ impl Default for CpuStages {
         Self {
             start: std::time::Instant::now(),
             prepare_ms: 0.,
+            window_start: std::time::Instant::now(),
+            window_ms: 0.,
             submit_ms: 0.,
             frames: 0,
         }
@@ -251,10 +262,50 @@ fn cpu_rendered(mut stats: ResMut<CpuStages>) {
     stats.frames += 1;
     if stats.frames.is_multiple_of(120) {
         info!(
-            "CPU_PROFILE frames={} prepare_mean_ms={:.3} render_submit_mean_ms={:.3}",
+            "CPU_PROFILE frames={} prepare_mean_ms={:.3} render_submit_mean_ms={:.3} window_acquire_envelope_mean_ms={:.3}",
             stats.frames,
-            stats.prepare_ms / f64::from(stats.frames),
-            stats.submit_ms / f64::from(stats.frames)
+            stats.prepare_ms / 120.,
+            stats.submit_ms / 120.,
+            stats.window_ms / 120.,
         );
+        stats.prepare_ms = 0.;
+        stats.submit_ms = 0.;
+        stats.window_ms = 0.;
+    }
+}
+
+// This envelope includes scheduling between its markers; it is not pure GPU time.
+fn window_begin(mut stats: ResMut<CpuStages>) {
+    stats.window_start = std::time::Instant::now();
+}
+fn window_end(mut stats: ResMut<CpuStages>) {
+    stats.window_ms += stats.window_start.elapsed().as_secs_f64() * 1000.;
+}
+#[derive(Resource)]
+struct MainStages {
+    start: std::time::Instant,
+    samples: Vec<f64>,
+}
+impl Default for MainStages {
+    fn default() -> Self {
+        Self {
+            start: std::time::Instant::now(),
+            samples: Vec::new(),
+        }
+    }
+}
+fn main_begin(mut stats: ResMut<MainStages>) {
+    stats.start = std::time::Instant::now();
+}
+fn main_end(mut stats: ResMut<MainStages>) {
+    let ms = stats.start.elapsed().as_secs_f64() * 1000.;
+    stats.samples.push(ms);
+    if stats.samples.len() == 120 {
+        stats.samples.sort_by(f64::total_cmp);
+        info!(
+            "CPU_PROFILE main_window_samples=120 p95_ms={:.3} p99_ms={:.3}",
+            stats.samples[113], stats.samples[118]
+        );
+        stats.samples.clear();
     }
 }
