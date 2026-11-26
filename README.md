@@ -6,6 +6,8 @@ A native Rust / Bevy 0.19.1 environment renderer: a two-kilometre early-autumn m
 
 ```sh
 cargo run --release
+# Original visual settings:
+cargo run --release -- --quality cinematic
 ```
 
 The project needs a Rust toolchain compatible with Bevy 0.19.1 and a GPU with compute/storage-buffer support. It uses Metal on macOS and Bevy/wgpu's native backends on Windows. To select a backend explicitly:
@@ -50,7 +52,7 @@ cargo run --release -- --benchmark
 `--smoke` exits after 720 frames and requires successful GPU/CPU wind and terrain parity checks plus GPU cloud
 density, scattering, and layer-intersection checks. `--capture` saves a frame at frame 600 to `captures/overview.png`. The GPU parity check runs once on normal launches too. `--benchmark` follows a repeatable 15-second traversal sample after at least 30 seconds of startup warm-up and after geometry, probes, and shader pipelines are ready. It records wall-clock frame intervals, median/p95/p99/maximum, hitch counts, and peak resident patches; benchmark updates remain continuous when the window loses focus. Use `--benchmark --duration 60` for a longer sample, `--benchmark-path --view woodland` for woodland travel, and `--benchmark-output captures/run.csv` for a new raw timing file. Do not combine smoke and benchmark for a full performance measurement.
 
-The performance target is 1080p/60 fps on M3 Pro and RTX 3060-class hardware; it is a target until measured on both machines. See `docs/VALIDATION.md` for actual results and remaining checks.
+The environment budget is p95 ≤12 ms and p99 ≤16.67 ms at native 1080p on M3 Pro, reserving about 4.7 ms for future gameplay. RTX 3060-class hardware remains a portability target; it is a target until measured on both machines. See `docs/VALIDATION.md` for actual results and remaining checks.
 
 ## Implementation
 
@@ -138,8 +140,7 @@ Manual arrow/G/L controls override wind until the next weather selection.
 Clouds use procedural billows, filtered erosion, and depth-dependent scattering,
 adapted from [Real-Time Samurai Cinema](docs/REAL_TIME_SAMURAI_CINEMA.md).
 Clear and cloudy skies emphasize rounded cumulus forms; rain retains heavier cover.
-Clouds use a half-resolution volumetric pass by default; `--cloud-quality quarter`
-reduces each image dimension to one quarter. Both use the same density field for
+Balanced quality uses quarter-resolution clouds; cinematic uses half-resolution clouds. `--cloud-quality half|quarter` explicitly overrides the preset. Quarter resolution reduces each image dimension to one quarter. Both use the same density field for
 cloud silhouettes, projected sunlight transmittance, and dynamic environment
 maps. Wet terrain, bark, leaves, and tree impostors share the PBR weather response.
 The atmosphere remains Bevy's sky; environment lighting samples its completed sky
@@ -211,8 +212,8 @@ python3 scripts/benchmark.py --suite isolate --repeats 1 --output captures/perf-
 
 Runs are sequential, uncaptured, and include source/binary hashes and raw CSVs.
 The acceptance suite repeats all 64 stationary cases and traversal, woodland-path,
-weather-transition, and day/night workloads three times. The gate is p95 ≤16.67 ms
-in every run at native 1080p on M3 Pro. A nonzero exit means the gate did not pass;
+weather-transition, and day/night workloads three times. The gate is p95 ≤12 ms and p99 ≤16.67 ms
+in every run and weather phase at native 1080p on M3 Pro. Missing phases, incomplete samples, or unverified configuration fail the gate. A nonzero exit means the gate did not pass;
 profiling and isolation runs never certify it. Keep the render window visible and
 avoid concurrent GPU workloads when collecting evidence.
 
@@ -221,3 +222,38 @@ GPU timestamps and CPU render/preparation diagnostics. GPU spans may overlap on 
 do not sum them or treat CPU encoding time as GPU execution time. Timestamp readback
 is disabled by default. `--benchmark-skip haze,look,probes,clouds,environment` accepts
 any subset for diagnostic isolation only and deliberately changes the image. Additional isolation names are `shadows`, `contact`, `grass`, `trees`, and `terrain`.
+
+### Environment quality and streaming budget
+
+`--quality balanced` is the default candidate for the 12 ms environment budget;
+`--quality cinematic` retains the original density, cloud resolution, haze grid,
+and shadow settings. Neither preset is certified until its measured acceptance
+suite passes. Presets are explicit: there is no automatic resolution or quality change.
+
+| Setting | Balanced | Cinematic |
+| --- | --- | --- |
+| Grass blades per patch, near/middle/far | 8192 / 1024 / 512 | 8192 / 2048 / 512 |
+| Grass segments, near/middle/far | 4 / 2 / 1 | 4 / 3 / 2 |
+| Grass distance fade | 95–112 m | 135–160 m |
+| Clouds, per-axis resolution | quarter | half |
+| Haze grid | 96×48×64 | 128×64×64 |
+| Shadow distance | 240 m | 320 m |
+| Contact-shadow steps | 4 | 8 |
+
+Both retain 4× MSAA and the ethereal lighting pipeline. F2 scales the selected
+preset's grass range to 70%, including its shader fade. Capture and benchmark
+scripts accept `--quality` and an optional `--cloud-quality` override.
+
+Streaming retains at most eight generation/ready items, admits at most two items
+per frame, and stops further admission at 1 ms CPU time or 512 KiB of estimated
+upload payload. One indivisible item is always allowed to make progress; these
+are admission budgets, not hard GPU-upload or whole-frame guarantees. Residency
+and LOD hysteresis reduce boundary churn. Benchmark CSVs include per-frame probe
+upload bytes, estimated admitted bytes, and grass counts visible in any view
+(including shadow views); selected blade counts precede per-blade shader fading.
+
+GPU profiling reports distributions over windows of 120 samples. CPU window
+acquisition markers include intervening scheduling and may reflect GPU backpressure;
+they are not pure CPU computation or GPU execution measurements. Profiling and
+isolation runs cannot certify performance. Run benchmarks sequentially without
+concurrent builds or captures.

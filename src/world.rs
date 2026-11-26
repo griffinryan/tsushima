@@ -38,6 +38,10 @@ struct Resident {
 pub struct Streaming {
     loaded: HashMap<Key, Resident>,
     pending: HashMap<Key, Task<Built>>,
+    ready: HashMap<Key, Built>,
+    desired: HashSet<Key>,
+    residency_anchor: Option<(Vec2, usize)>,
+    pub upload_bytes_this_frame: usize,
     pub completed: u64,
     pub peak_resident: usize,
     pub quality: usize,
@@ -51,13 +55,14 @@ pub struct Streaming {
 impl Streaming {
     pub fn probes_ready(&self) -> bool {
         self.pending.is_empty()
+            && self.ready.is_empty()
             && self
                 .probe_slots
                 .values()
                 .all(|slot| self.probe_clock - self.probe_data[1 + slot].w >= 0.5)
     }
     pub fn counts(&self) -> (usize, usize) {
-        (self.loaded.len(), self.pending.len())
+        (self.loaded.len(), self.pending.len() + self.ready.len())
     }
 }
 fn key_center(k: Key) -> Vec2 {
@@ -194,6 +199,7 @@ pub fn stream(
     camera: Single<&Transform, With<Explorer>>,
     look: Res<crate::look::LookSettings>,
     time: Res<Time>,
+    quality: Res<crate::quality::QualitySettings>,
     visual: Option<Res<crate::capture::VisualTest>>,
     mut state: ResMut<Streaming>,
     assets: Res<FoliageAssets>,
@@ -206,7 +212,21 @@ pub fn stream(
 ) {
     let cpu_start = std::time::Instant::now();
     let pos = Vec2::new(camera.translation.x, camera.translation.z);
+    let grass_range = quality
+        .grass_range
+        .map(|r| r * if state.quality == 0 { 1. } else { 0.7 });
+    if state
+        .residency_anchor
+        .is_none_or(|(_, mode)| mode != state.quality)
+    {
+        for (_, material) in materials.iter_mut() {
+            if material.extension.settings.x == 0. {
+                material.extension.range = Vec4::new(grass_range[0], grass_range[1], 0., 0.);
+            }
+        }
+    }
     state.uploads_this_frame = 0;
+    state.upload_bytes_this_frame = 0;
     let dt = visual.as_ref().map_or(time.delta_secs().min(0.1), |v| {
         if v.started { v.dt } else { 1. / 60. }
     });
@@ -215,40 +235,48 @@ pub fn stream(
         state.probe_data = crate::sky_visibility::empty_tiles();
     }
     let mut probe_ranges = Vec::new();
-    let mut desired = HashSet::new();
-    for (size, radius, is_grass) in [
-        (TILE, 240.0, false),
-        (
-            PATCH,
-            if state.quality == 0 {
-                foliage::GRASS_RANGE[1]
-            } else {
-                112.0
-            },
-            true,
-        ),
-    ] {
-        let c = (pos / size).floor().as_ivec2();
-        let r = (radius / size).ceil() as i32;
-        for z in c.y - r..=c.y + r {
-            for x in c.x - r..=c.x + r {
-                let k = if is_grass {
-                    Key::Grass(x, z)
-                } else {
-                    Key::Terrain(x, z)
-                };
-                let center = key_center(k);
-                if center.distance(pos) <= radius + size
-                    && center.x.abs() < WORLD_HALF
-                    && center.y.abs() < WORLD_HALF
-                {
-                    desired.insert(k);
+    if state
+        .residency_anchor
+        .is_none_or(|(anchor, mode)| anchor.distance(pos) >= 4. || mode != state.quality)
+    {
+        let mut desired = HashSet::new();
+        for (size, radius, is_grass) in [(TILE, 240.0, false), (PATCH, grass_range[1], true)] {
+            let c = (pos / size).floor().as_ivec2();
+            let r = (radius / size).ceil() as i32;
+            for z in c.y - r..=c.y + r {
+                for x in c.x - r..=c.x + r {
+                    let k = if is_grass {
+                        Key::Grass(x, z)
+                    } else {
+                        Key::Terrain(x, z)
+                    };
+                    let center = key_center(k);
+                    if center.distance(pos) <= radius + size
+                        && center.x.abs() < WORLD_HALF
+                        && center.y.abs() < WORLD_HALF
+                    {
+                        desired.insert(k);
+                    }
                 }
             }
         }
+        // Retain a small outer ring so reversing direction does not churn assets.
+        for key in state.loaded.keys() {
+            let (radius, size) = match key {
+                Key::Terrain(..) => (240., TILE),
+                Key::Grass(..) => (grass_range[1], PATCH),
+            };
+            if key_center(*key).distance(pos) <= radius + size + 8. {
+                desired.insert(*key);
+            }
+        }
+        state.desired = desired;
+        state.residency_anchor = Some((pos, state.quality));
     }
+    let desired = std::mem::take(&mut state.desired);
     // Dropping a Task cancels obsolete generation. Residents retain assets until their entities leave.
     state.pending.retain(|k, _| desired.contains(k));
+    state.ready.retain(|k, _| desired.contains(k));
     state.loaded.retain(|k, v| {
         if desired.contains(k) {
             true
@@ -274,7 +302,11 @@ pub fn stream(
     }
     let mut missing: Vec<_> = desired
         .iter()
-        .filter(|k| !state.loaded.contains_key(k) && !state.pending.contains_key(k))
+        .filter(|k| {
+            !state.loaded.contains_key(k)
+                && !state.pending.contains_key(k)
+                && !state.ready.contains_key(k)
+        })
         .copied()
         .collect();
     missing.sort_by(|a, b| {
@@ -284,7 +316,7 @@ pub fn stream(
     });
     for k in missing
         .into_iter()
-        .take(8usize.saturating_sub(state.pending.len()))
+        .take(8usize.saturating_sub(state.pending.len() + state.ready.len()))
     {
         let bake_probes = look.ethereal;
         state.pending.insert(
@@ -306,17 +338,47 @@ pub fn stream(
             }),
         );
     }
-    let mut ready = Vec::new();
-    for (k, task) in &mut state.pending {
-        if ready.len() == 2 {
-            break;
-        }
+    let mut finished = Vec::new();
+    for (key, task) in &mut state.pending {
         if let Some(built) = check_ready(task) {
-            ready.push((*k, built));
+            finished.push((*key, built));
         }
     }
-    for (k, built) in ready {
-        state.pending.remove(&k);
+    for (key, built) in finished {
+        state.pending.remove(&key);
+        state.ready.insert(key, built);
+    }
+    let mut ready: Vec<_> = state.ready.keys().copied().collect();
+    ready.sort_by(|a, b| {
+        key_center(*a)
+            .distance_squared(pos)
+            .total_cmp(&key_center(*b).distance_squared(pos))
+    });
+    for k in ready {
+        let bytes = match &state.ready[&k] {
+            Built::Grass(data) => data.len() * 16,
+            Built::Terrain(mesh, probes) => {
+                mesh.attributes()
+                    .map(|(_, values)| values.get_bytes().len())
+                    .sum::<usize>()
+                    + mesh.indices().map_or(0, |indices| indices.len() * 4)
+                    + probes.as_ref().map_or(0, |data| {
+                        data.len() * 16 + crate::sky_visibility::HEADER * 16
+                    })
+            }
+        };
+        // Admit one indivisible item even if oversized, ensuring eventual progress.
+        if !can_admit(
+            state.uploads_this_frame,
+            state.upload_bytes_this_frame,
+            bytes,
+            cpu_start.elapsed().as_secs_f32() * 1000.,
+            &quality,
+        ) {
+            break;
+        }
+        let built = state.ready.remove(&k).unwrap();
+        state.upload_bytes_this_frame += bytes;
         state.completed += 1;
         state.uploads_this_frame += 1;
         let built = match built {
@@ -350,13 +412,21 @@ pub fn stream(
                 .id(),
             Built::Grass(data) => {
                 let Key::Grass(x, z) = k else { unreachable!() };
-                let mat = materials.add(foliage::material(
+                let mut material = foliage::material(
                     &weather,
                     wind.0.clone(),
                     buffers.add(ShaderBuffer::from(data)),
                     0.0,
                     0.0,
-                ));
+                );
+                material.extension.counts = Vec4::new(
+                    quality.grass_counts[1] as f32,
+                    quality.grass_counts[2] as f32,
+                    0.,
+                    0.,
+                );
+                material.extension.range = Vec4::new(grass_range[0], grass_range[1], 0., 0.);
+                let mat = materials.add(material);
                 let center = key_center(k);
                 let y = terrain::height(center.x, center.y);
                 commands
@@ -402,13 +472,7 @@ pub fn stream(
     for (k, resident) in &mut state.loaded {
         if matches!(k, Key::Grass(..)) {
             let distance = key_center(*k).distance(pos) - PATCH * 0.71;
-            let lod = if distance < foliage::GRASS_FADES[1] {
-                0
-            } else if distance < foliage::GRASS_FADES[3] {
-                1
-            } else {
-                2
-            };
+            let lod = grass_lod(distance, resident.lod);
             if resident.lod != lod {
                 commands
                     .entity(resident.entity)
@@ -426,8 +490,31 @@ pub fn stream(
             }
         }
     }
+    state.desired = desired;
     state.stream_ms = cpu_start.elapsed().as_secs_f32() * 1000.;
 }
+fn can_admit(
+    count: usize,
+    used: usize,
+    next: usize,
+    elapsed_ms: f32,
+    quality: &crate::quality::QualitySettings,
+) -> bool {
+    count == 0
+        || (count < 2
+            && used.saturating_add(next) <= quality.upload_bytes
+            && elapsed_ms < quality.stream_ms)
+}
+fn grass_lod(distance: f32, previous: usize) -> usize {
+    if distance < foliage::GRASS_FADES[1] + if previous == 0 { 4. } else { 0. } {
+        0
+    } else if distance < foliage::GRASS_FADES[3] + if previous <= 1 { 4. } else { 0. } {
+        1
+    } else {
+        2
+    }
+}
+
 /// Isolation only: retain streaming work while removing selected draw families.
 pub fn benchmark_hide(
     mut commands: Commands,
@@ -452,6 +539,24 @@ pub fn benchmark_hide(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn streaming_budget_bounds_work_without_starvation() {
+        let q = crate::quality::QualitySettings::default();
+        assert!(super::can_admit(0, 0, q.upload_bytes * 2, 10., &q));
+        assert!(!super::can_admit(1, q.upload_bytes, 1, 0., &q));
+        assert!(!super::can_admit(1, 0, 1, q.stream_ms, &q));
+        assert!(!super::can_admit(2, 0, 1, 0., &q));
+        assert!(super::can_admit(1, 0, 1, 0., &q));
+    }
+    #[test]
+    fn lod_hysteresis_preserves_visible_prefixes() {
+        assert_eq!(super::grass_lod(41., 0), 0);
+        assert_eq!(super::grass_lod(41., 1), 1);
+        assert_eq!(super::grass_lod(39., 1), 0);
+        assert_eq!(super::grass_lod(86., 1), 1);
+        assert_eq!(super::grass_lod(86., 2), 2);
+        assert_eq!(super::grass_lod(84., 2), 1);
+    }
     use super::*;
     #[test]
     fn tile_centers_are_world_anchored() {

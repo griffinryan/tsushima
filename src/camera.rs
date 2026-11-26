@@ -42,11 +42,25 @@ pub struct RunOptions {
     pub benchmark_epoch: Option<std::time::Instant>,
     pub benchmark_stable: u32,
     pub benchmark_output: Option<std::path::PathBuf>,
-    pub benchmark_rows: Vec<(f64, f32, usize, usize, u64, f32, usize)>,
+    pub benchmark_rows: Vec<BenchmarkRow>,
+    pub last_probe_bytes: u64,
     pub phase_samples: [Vec<f32>; 3],
     pub capture: bool,
     pub frames: u32,
     pub samples: Vec<f32>,
+}
+pub struct BenchmarkRow {
+    elapsed: f64,
+    frame_ms: f32,
+    resident: usize,
+    pending: usize,
+    probe_bytes: u64,
+    stream_ms: f32,
+    phase: usize,
+    uploads: usize,
+    upload_bytes: usize,
+    visible_grass: usize,
+    selected_blades: usize,
 }
 pub fn bookmark(index: usize) -> Transform {
     let (x, z, y, target) = match index {
@@ -76,6 +90,7 @@ pub fn setup(
     mut commands: Commands,
     mut mediums: ResMut<Assets<ScatteringMedium>>,
     options: Res<RunOptions>,
+    quality: Res<crate::quality::QualitySettings>,
 ) {
     commands.spawn(Atmosphere::earth(
         mediums.add(ScatteringMedium::earth(128, 128)),
@@ -100,7 +115,7 @@ pub fn setup(
         bevy::light::ShadowFilteringMethod::Gaussian,
         Hdr,
         ContactShadows {
-            linear_steps: 8,
+            linear_steps: quality.contact_steps,
             thickness: 0.08,
             length: 0.4,
         },
@@ -131,7 +146,7 @@ pub fn setup(
         Transform::from_xyz(-0.65, 0.42, -0.55).looking_at(Vec3::ZERO, Vec3::Y),
         CascadeShadowConfigBuilder {
             num_cascades: 4,
-            maximum_distance: 320.0,
+            maximum_distance: quality.shadow_distance,
             first_cascade_far_bound: 16.0,
             ..default()
         }
@@ -396,6 +411,11 @@ pub fn automation(
     mut exit: MessageWriter<AppExit>,
     mut camera: Single<(&mut Transform, &mut Explorer)>,
     streaming: Res<Streaming>,
+    quality: Res<crate::quality::QualitySettings>,
+    windows: Query<&Window>,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+    grass: Query<(&Name, &ViewVisibility, &Mesh3d)>,
+    foliage: Res<crate::foliage::FoliageAssets>,
 ) {
     options.frames += 1;
     if options.benchmark {
@@ -435,6 +455,28 @@ pub fn automation(
             );
             if options.benchmark_stable >= 60 && epoch.elapsed().as_secs_f32() >= 30. {
                 options.benchmark_start = Some(now);
+                options.last_probe_bytes = weather_gpu
+                    .uploads
+                    .bytes
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                if let (Some(adapter), Some(window)) = (adapter.as_ref(), windows.iter().next()) {
+                    info!(
+                        "BENCHMARK_CONTEXT {{\"adapter\":{:?},\"backend\":\"{:?}\",\"resolution\":[{},{}],\"quality\":{:?},\"cloud_quality\":\"{}\",\"present_mode\":\"{:?}\",\"grass_counts\":{:?},\"grass_segments\":{:?},\"grass_range\":{:?},\"haze\":{:?},\"shadow_distance\":{},\"contact_steps\":{},\"msaa_samples\":4}}",
+                        adapter.name,
+                        adapter.backend,
+                        window.physical_width(),
+                        window.physical_height(),
+                        quality.name,
+                        if weather.quarter { "quarter" } else { "half" },
+                        window.present_mode,
+                        quality.grass_counts,
+                        quality.grass_segments,
+                        quality.grass_range,
+                        quality.haze.to_array(),
+                        quality.shadow_distance,
+                        quality.contact_steps
+                    );
+                }
                 info!("BENCHMARK ready startup_seconds={:.3}", time.elapsed_secs());
             }
         } else {
@@ -443,18 +485,39 @@ pub fn automation(
                 .as_secs_f64();
             options.samples.push(dt);
             options.phase_samples[weather.benchmark_phase()].push(dt);
-            options.benchmark_rows.push((
+            let total_bytes = weather_gpu
+                .uploads
+                .bytes
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let probe_bytes = total_bytes.saturating_sub(options.last_probe_bytes);
+            options.last_probe_bytes = total_bytes;
+            let mut visible_grass = 0;
+            let mut selected_blades = 0;
+            for (name, visible, mesh) in &grass {
+                if name.as_str() == "Grass patch" && visible.get() {
+                    visible_grass += 1;
+                    if let Some(lod) = foliage
+                        .grass_meshes
+                        .iter()
+                        .position(|handle| *handle == mesh.0)
+                    {
+                        selected_blades += quality.grass_counts[lod];
+                    }
+                }
+            }
+            options.benchmark_rows.push(BenchmarkRow {
                 elapsed,
-                dt,
-                streaming.counts().0,
-                streaming.counts().1,
-                weather_gpu
-                    .uploads
-                    .bytes
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                streaming.stream_ms,
-                weather.benchmark_phase(),
-            ));
+                frame_ms: dt,
+                resident: streaming.counts().0,
+                pending: streaming.counts().1,
+                probe_bytes,
+                stream_ms: streaming.stream_ms,
+                phase: weather.benchmark_phase(),
+                uploads: streaming.uploads_this_frame,
+                upload_bytes: streaming.upload_bytes_this_frame,
+                visible_grass,
+                selected_blades,
+            });
         }
         if options.benchmark_path {
             let seconds = options
@@ -520,14 +583,24 @@ pub fn automation(
             );
             writeln!(
                 file,
-                "elapsed_s,frame_ms,resident,pending,probe_upload_bytes,stream_ms,phase"
+                "elapsed_s,frame_ms,resident,pending,probe_upload_bytes,stream_ms,phase,uploads,estimated_upload_bytes,visible_grass_any_view,selected_blades"
             )
             .unwrap();
-            for (elapsed, ms, resident, pending, bytes, stream_ms, phase) in &options.benchmark_rows
-            {
+            for row in &options.benchmark_rows {
                 writeln!(
                     file,
-                    "{elapsed:.6},{ms:.6},{resident},{pending},{bytes},{stream_ms:.6},{phase}"
+                    "{:.6},{:.6},{},{},{},{:.6},{},{},{},{},{}",
+                    row.elapsed,
+                    row.frame_ms,
+                    row.resident,
+                    row.pending,
+                    row.probe_bytes,
+                    row.stream_ms,
+                    row.phase,
+                    row.uploads,
+                    row.upload_bytes,
+                    row.visible_grass,
+                    row.selected_blades
                 )
                 .unwrap();
             }

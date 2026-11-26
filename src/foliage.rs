@@ -118,12 +118,17 @@ pub fn setup(
     wind: Res<WindBuffer>,
     weather: Res<crate::weather_render::WeatherGpu>,
     mut images: ResMut<Assets<Image>>,
+    quality: Res<crate::quality::QualitySettings>,
 ) {
     let dummy = buffers.add(ShaderBuffer::from(vec![Vec4::ZERO; 3]));
     let bark = materials.add(material(&weather, wind.0.clone(), dummy.clone(), 2.0, 0.0));
     let canopy = materials.add(material(&weather, wind.0.clone(), dummy.clone(), 1.0, 0.0));
-    let grass_meshes =
-        std::array::from_fn(|lod| meshes.add(grass_template(GRASS_COUNTS[lod], [4, 3, 2][lod])));
+    let grass_meshes = std::array::from_fn(|lod| {
+        meshes.add(grass_template(
+            quality.grass_counts[lod],
+            quality.grass_segments[lod],
+        ))
+    });
     let mut tree_meshes = Vec::new();
     let mut trunk_meshes = Vec::new();
     let mut impostor_materials = Vec::new();

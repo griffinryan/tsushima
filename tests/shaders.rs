@@ -80,6 +80,15 @@ fn compile(path: &str, flags: &[&str]) {
             "MATERIAL_BIND_GROUP",
             if path.ends_with("haze.wgsl") { 1 } else { 3 },
         ),
+        (
+            "HAZE_WIDTH",
+            if flags.contains(&"BALANCED") { 96 } else { 128 },
+        ),
+        (
+            "HAZE_HEIGHT",
+            if flags.contains(&"BALANCED") { 48 } else { 64 },
+        ),
+        ("HAZE_DEPTH", 64),
         ("MAX_CASCADES_PER_LIGHT", 4),
         ("MAX_DIRECTIONAL_LIGHTS", 10),
         ("MAX_RECT_LIGHTS", 10),
@@ -195,6 +204,9 @@ fn weather_shaders_compile() {
 fn haze_compiles() {
     compile("assets/shaders/haze.wgsl", &["MULTISAMPLED"]);
     compile("assets/shaders/haze.wgsl", &[]);
+    compile("assets/shaders/haze.wgsl", &["MULTISAMPLED", "BALANCED"]);
+    compile("assets/shaders/haze_integrate.wgsl", &[]);
+    compile("assets/shaders/haze_integrate.wgsl", &["BALANCED"]);
 }
 
 #[test]
